@@ -70,14 +70,23 @@ export const PLATFORMS: Record<PlatformId, PlatformConfig> = {
     color: "#E1306C",
     icon: faInstagram,
     usesPkce: false,
-    buildAuthUrl: ({ clientId, redirectUri, state }) =>
-      `https://www.facebook.com/dialog/oauth?${buildQuery({
+    buildAuthUrl: ({ clientId, redirectUri, state }) => {
+      const configId = process.env.EXPO_PUBLIC_INSTAGRAM_CONFIG_ID;
+      if (!configId) {
+        throw new Error(
+          "Instagram Login for Business is not configured. Add EXPO_PUBLIC_INSTAGRAM_CONFIG_ID.",
+        );
+      }
+
+      return `https://www.facebook.com/dialog/oauth?${buildQuery({
+        config_id: configId,
         client_id: clientId,
         redirect_uri: redirectUri,
-        scope: "instagram_basic,instagram_content_publish,pages_show_list,pages_read_engagement",
         response_type: "code",
+        override_default_response_type: "true",
         state,
-      })}`,
+      })}`;
+    },
   },
 
   pinterest: {

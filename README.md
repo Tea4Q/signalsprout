@@ -33,6 +33,7 @@ EXPO_PUBLIC_SUPABASE_ANON_KEY=<anon-key>
 
 # Instagram / Meta (same Meta app as Facebook)
 EXPO_PUBLIC_INSTAGRAM_CLIENT_ID=<meta-app-id>
+EXPO_PUBLIC_INSTAGRAM_CONFIG_ID=<facebook-login-for-business-configuration-id>
 
 # Facebook Pages
 EXPO_PUBLIC_FACEBOOK_CLIENT_ID=<meta-app-id>

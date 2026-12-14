@@ -53,13 +53,13 @@ Tap any upcoming post to open it in the Calendar detail view.
 
 A 4-step wizard for creating AI-assisted posts.
 
-### Step 1 — Build Prompt
+### Step 1 — Campaign & Strategy
 
-Choose your brand, platform (Instagram, Facebook, TikTok, or Pinterest), tone, and call-to-action. These parameters are sent to the AI to generate content that matches your brand voice.
+Choose a brand, an optional campaign, one or more platforms, content type, tone, and optional call-to-action and source material. Campaigns are filtered by brand; you can create one without leaving the wizard. For multiple platforms, choose which platform to optimize the shared content for. Brand voice, tone keywords, hashtag and CTA libraries are used when available.
 
 ### Step 2 — Generate Caption
 
-SignalSprout uses GPT-4o to generate a caption, hashtags, and hook line tailored to the selected platform's character limit:
+SignalSprout uses GPT-4o to generate a caption, hashtags, and hook line for the selected platform. For multiple platforms, review one shared caption and hashtag list. The most restrictive selected platform's limit applies:
 
 | Platform | Caption limit |
 |---|---|
@@ -68,11 +68,11 @@ SignalSprout uses GPT-4o to generate a caption, hashtags, and hook line tailored
 | TikTok | 2,200 chars |
 | Pinterest | 500 chars |
 
-You can regenerate the caption, edit it manually, or adjust the hashtag list before continuing.
+You can edit the caption and adjust the hashtag list before continuing.
 
 ### Step 3 — Add Creative
 
-Generate an image with DALL·E 3 at the correct aspect ratio for the target platform:
+Generate an image with DALL·E 3 at the aspect ratio for the platform chosen for optimization:
 
 | Platform | Aspect ratio |
 |---|---|
@@ -81,7 +81,7 @@ Generate an image with DALL·E 3 at the correct aspect ratio for the target plat
 | TikTok | 9:16 (vertical) |
 | Pinterest | 2:3 (portrait) |
 
-You can also **upload your own image** (auto-resized to a 1920 px max side and compressed before upload) or **upload a video** from your device library. For text-only posts (Facebook only) you can skip the creative entirely.
+You can also **upload your own image** (auto-resized to a 1920 px max side and compressed before upload) or **upload a video** from your device library. Multiple platforms use the same creative. Pinterest requires an image; Facebook video publishing is not currently supported. Instagram, Pinterest, and TikTok require media to publish or schedule.
 
 #### Video upload limits
 
@@ -95,12 +95,12 @@ You can also **upload your own image** (auto-resized to a 1920 px max side and c
 
 ### Step 4 — Schedule
 
-Pick a date and time for publishing, or publish immediately. You must select a connected social account for the target platform.
+Select a connected account for each platform and either publish immediately or schedule for later. For multiple platforms, choose **Use same time for all platforms** or **Customize by platform**. Enter the date, time, and IANA timezone (for example, `America/New_York`). The device timezone is the initial default. The chosen timezone is saved with each schedule, and publishing uses the corresponding UTC instant. Times that do not exist or occur twice during a timezone change must be changed. Saving a draft does not require connected accounts. TikTok can be scheduled but does not support Publish Now.
 
 - **Schedule** — creates a publish job that fires at the chosen time via Inngest.
 - **Publish Now** — sends the post immediately via the `publish-now` Edge Function.
 
-After saving, the post appears in the Calendar and Content list as `scheduled`.
+Multiple platforms produce separate posts linked to the same concept and campaign. Results are reported per platform. If a request fails, check Content Studio and the social platform before retrying; the publish outcome may be uncertain.
 
 ---
 
@@ -109,6 +109,7 @@ After saving, the post appears in the Calendar and Content list as `scheduled`.
 **Route:** `/(tabs)/calendar`
 
 Visualise and manage your publishing schedule.
+Calendar grids use the device timezone; the post detail sheet shows the saved scheduling timezone. Older schedules without a saved timezone use the device timezone when displayed or edited.
 
 ### Views
 

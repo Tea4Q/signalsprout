@@ -17,9 +17,10 @@ async function getEdgeFunctionError(error: Error): Promise<Error> {
 export async function schedulePost(
   postId: string,
   scheduledFor: string,
+  timeZone?: string,
 ): Promise<void> {
   const { data, error } = await supabase.functions.invoke("schedule-post", {
-    body: { post_id: postId, scheduled_for: scheduledFor },
+    body: { post_id: postId, scheduled_for: scheduledFor, ...(timeZone ? { scheduled_timezone: timeZone } : {}) },
   });
   if (error) throw await getEdgeFunctionError(error);
   if (data?.error) throw new Error(data.error);
@@ -36,7 +37,7 @@ export async function cancelSchedule(postId: string): Promise<void> {
   // Revert post to approved status and remove all publish_jobs for this post
   const { error: postError } = await supabase
     .from("posts")
-    .update({ status: "approved", scheduled_for: null })
+    .update({ status: "approved", scheduled_for: null, scheduled_timezone: null })
     .eq("id", postId);
   if (postError) throw postError;
 

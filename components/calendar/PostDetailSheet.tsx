@@ -171,9 +171,11 @@ export function PostDetailSheet({
     ? new Date(post.scheduled_for).toLocaleString(undefined, {
         month: "short",
         day: "numeric",
+        year: "numeric",
         hour: "2-digit",
         minute: "2-digit",
-      })
+        timeZone: post.scheduled_timezone ?? undefined,
+      }) + ` (${post.scheduled_timezone ?? "device timezone"})`
     : null;
   const publishedDate = post.published_at
     ? new Date(post.published_at).toLocaleString(undefined, {

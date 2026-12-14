@@ -11,6 +11,7 @@ import { Gesture, GestureDetector } from "react-native-gesture-handler";
 import { spacing, radius, typography } from "../../constants/theme";
 import { useTheme } from "../../hooks/use-theme";
 import type { Database } from "../../types/database";
+import { deviceTimeZone, wallTimeFromInstant, type WallTime } from "../../services/scheduling/timeZone";
 
 type PostRow = Database["public"]["Tables"]["posts"]["Row"];
 
@@ -169,7 +170,7 @@ interface DayViewProps {
   posts: PostRow[];
   referenceDate: Date;
   onSelectPost: (post: PostRow) => void;
-  onReschedule: (postId: string, newScheduledFor: string) => void;
+  onReschedule: (postId: string, newScheduledFor: WallTime) => void;
 }
 
 export function DayView({
@@ -206,9 +207,8 @@ export function DayView({
     (postId: string, newHour: number) => {
       const post = posts.find((p) => p.id === postId);
       if (!post?.scheduled_for) return;
-      const dt = new Date(post.scheduled_for);
-      dt.setHours(newHour, dt.getMinutes(), 0, 0);
-      onReschedule(postId, dt.toISOString());
+      const local = wallTimeFromInstant(new Date(post.scheduled_for), deviceTimeZone());
+      onReschedule(postId, { ...local, time: `${String(newHour).padStart(2, "0")}:${local.time.slice(3)}` });
     },
     [posts, onReschedule],
   );

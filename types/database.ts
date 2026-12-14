@@ -664,8 +664,10 @@ export type Database = {
           id: string;
           media_type: string;
           platform: Database["public"]["Enums"]["platform_type"];
+          publication_group_id: string | null;
           published_at: string | null;
           scheduled_for: string | null;
+          scheduled_timezone: string | null;
           social_account_id: string | null;
           status: Database["public"]["Enums"]["post_status"];
           title: string | null;
@@ -686,8 +688,10 @@ export type Database = {
           id?: string;
           media_type?: string;
           platform: Database["public"]["Enums"]["platform_type"];
+          publication_group_id?: string | null;
           published_at?: string | null;
           scheduled_for?: string | null;
+          scheduled_timezone?: string | null;
           social_account_id?: string | null;
           status?: Database["public"]["Enums"]["post_status"];
           title?: string | null;
@@ -708,8 +712,10 @@ export type Database = {
           id?: string;
           media_type?: string;
           platform?: Database["public"]["Enums"]["platform_type"];
+          publication_group_id?: string | null;
           published_at?: string | null;
           scheduled_for?: string | null;
+          scheduled_timezone?: string | null;
           social_account_id?: string | null;
           status?: Database["public"]["Enums"]["post_status"];
           title?: string | null;

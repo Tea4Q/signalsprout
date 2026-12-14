@@ -11,6 +11,7 @@ const corsHeaders = {
 interface SchedulePostRequest {
   post_id: string;
   scheduled_for: string; // ISO 8601
+  scheduled_timezone?: string;
 }
 
 Deno.serve(async (req: Request) => {
@@ -39,7 +40,8 @@ Deno.serve(async (req: Request) => {
     );
 
     const body: SchedulePostRequest = await req.json();
-    const { post_id, scheduled_for } = body;
+    const { post_id, scheduled_timezone } = body;
+    let { scheduled_for } = body;
 
     if (!post_id || !scheduled_for) {
       return new Response(
@@ -52,7 +54,8 @@ Deno.serve(async (req: Request) => {
     }
 
     // Validate scheduled_for is in the future
-    if (new Date(scheduled_for) <= new Date()) {
+    const scheduledDate = new Date(scheduled_for);
+    if (!/(Z|[+-]\d{2}:\d{2})$/i.test(scheduled_for) || !Number.isFinite(scheduledDate.getTime()) || scheduledDate <= new Date()) {
       return new Response(
         JSON.stringify({ error: "scheduled_for must be in the future" }),
         {
@@ -60,6 +63,18 @@ Deno.serve(async (req: Request) => {
           headers: { ...corsHeaders, "Content-Type": "application/json" },
         },
       );
+    }
+    scheduled_for = scheduledDate.toISOString();
+    if (scheduled_timezone !== undefined) {
+      try {
+        if (typeof scheduled_timezone !== "string" || !scheduled_timezone) throw new Error("Invalid timezone");
+        new Intl.DateTimeFormat("en-US", { timeZone: scheduled_timezone }).format();
+      } catch {
+        return new Response(JSON.stringify({ error: "scheduled_timezone must be a valid IANA timezone" }), {
+          status: 400,
+          headers: { ...corsHeaders, "Content-Type": "application/json" },
+        });
+      }
     }
 
     // Fetch post via user-scoped client (RLS enforces workspace membership)
@@ -146,7 +161,7 @@ Deno.serve(async (req: Request) => {
     // Update post status + scheduled_for
     const { error: updateError } = await serviceClient
       .from("posts")
-      .update({ status: "scheduled", scheduled_for })
+      .update({ status: "scheduled", scheduled_for, scheduled_timezone: scheduled_timezone ?? null })
       .eq("id", post_id);
 
     if (updateError) throw updateError;

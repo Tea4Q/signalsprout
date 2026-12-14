@@ -8,6 +8,7 @@ type CampaignUpdate = Database["public"]["Tables"]["campaigns"]["Update"];
 export async function getCampaigns(
   workspaceId: string,
   brandId?: string,
+  status?: "active",
 ): Promise<CampaignRow[]> {
   let query = supabase
     .from("campaigns")
@@ -17,6 +18,9 @@ export async function getCampaigns(
 
   if (brandId) {
     query = query.eq("brand_id", brandId);
+  }
+  if (status) {
+    query = query.eq("status", status);
   }
 
   const { data, error } = await query;

@@ -25,10 +25,10 @@ import { getPosts, deletePost, approvePost, rejectPost } from "@/services/schedu
 import {
   getQueue,
   retryFailedPost,
-  reschedulePost,
   QueueItem,
 } from "@/services/scheduling/publishQueueService";
-import { publishNow } from "@/services/scheduling/schedulerService";
+import { publishNow, schedulePost } from "@/services/scheduling/schedulerService";
+import { deviceTimeZone, futureSchedule, wallTimeFromInstant, type WallTime } from "@/services/scheduling/timeZone";
 import type { Database } from "@/types/database";
 
 type PostRow = Database["public"]["Tables"]["posts"]["Row"];
@@ -261,11 +261,11 @@ export default function CalendarScreen() {
       if (!canWrite) return;
       const post = allPosts.find((p) => p.id === postId);
       if (!post?.scheduled_for) return;
-      const dt = new Date(post.scheduled_for);
-      const [yr, mo, dy] = newDateKey.split("-").map(Number);
-      dt.setFullYear(yr, mo - 1, dy);
       try {
-        await reschedulePost(postId, dt.toISOString());
+        const zone = deviceTimeZone();
+        const local = wallTimeFromInstant(new Date(post.scheduled_for), zone);
+        const instant = futureSchedule({ ...local, date: newDateKey }, zone);
+        await schedulePost(postId, instant, post.scheduled_timezone ?? zone);
         await loadAll();
       } catch (error) {
         showToast(error instanceof Error ? error.message : "Failed to reschedule post.", "error");
@@ -275,16 +275,20 @@ export default function CalendarScreen() {
   );
 
   const handleRescheduleTime = useCallback(
-    async (postId: string, newScheduledFor: string) => {
+    async (postId: string, newScheduledFor: WallTime) => {
       if (!canWrite) return;
       try {
-        await reschedulePost(postId, newScheduledFor);
+        const post = allPosts.find((p) => p.id === postId);
+        if (!post?.scheduled_for) return;
+        const zone = deviceTimeZone();
+        const instant = futureSchedule(newScheduledFor, zone);
+        await schedulePost(postId, instant, post.scheduled_timezone ?? zone);
         await loadAll();
       } catch (error) {
         showToast(error instanceof Error ? error.message : "Failed to reschedule post.", "error");
       }
     },
-    [canWrite, loadAll, showToast],
+    [allPosts, canWrite, loadAll, showToast],
   );
 
   const handleRetry = useCallback(

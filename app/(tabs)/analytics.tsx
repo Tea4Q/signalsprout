@@ -6,14 +6,13 @@ import {
 } from "@/components/analytics/PerformanceTable";
 import { RecommendationPanel } from "@/components/analytics/RecommendationPanel";
 import { AppTabs, type TabItem } from "@/components/ui/AppTabs";
+import { ErrorState } from "@/components/ui/ErrorState";
+import { EmptyState } from "@/components/ui/EmptyState";
 import { radius, spacing, typography } from "@/constants/theme";
 import { useWorkspace } from "@/context/workspace-context";
+import { useToast } from "@/context/toast-context";
 import { useTheme } from "@/hooks/use-theme";
 import { formatUSD } from "@/lib/currency";
-import {
-  syncMetrics,
-  type SyncMetricsResponse,
-} from "@/services/analytics/analyticsIngestService";
 import {
   dismissRecommendation,
   generateRecommendations,
@@ -40,7 +39,9 @@ import {
   type CostPerAssetResult,
   type CostPerPostResult,
 } from "@/services/finance/roiService";
+import { syncMetrics } from "@/services/analytics/analyticsIngestService";
 import type { Database } from "@/types/database";
+import { router } from "expo-router";
 import { useCallback, useEffect, useState } from "react";
 import {
   ActivityIndicator,
@@ -63,6 +64,7 @@ const PERIOD_TABS: TabItem[] = [
 export default function AnalyticsScreen() {
   const { colors } = useTheme();
   const { workspaceId, loading: loadingWorkspace } = useWorkspace();
+  const { showToast } = useToast();
 
   const [period, setPeriod] = useState<MetricPeriod>("weekly");
   const [summary, setSummary] = useState<PerformanceSummary | null>(null);
@@ -73,17 +75,18 @@ export default function AnalyticsScreen() {
   const [recommendations, setRecommendations] = useState<Recommendation[]>([]);
   const [sortKey, setSortKey] = useState<SortKey>("impressions");
   const [loading, setLoading] = useState(false);
-  const [syncing, setSyncing] = useState(false);
   const [generatingRecs, setGeneratingRecs] = useState(false);
   const [costPerPost, setCostPerPost] = useState<CostPerPostResult | null>(null);
   const [costPerAsset, setCostPerAsset] = useState<CostPerAssetResult | null>(null);
-  const [lastSync, setLastSync] = useState<SyncMetricsResponse | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [syncing, setSyncing] = useState(false);
   const [lastSyncAt, setLastSyncAt] = useState<string | null>(null);
 
   const loadData = useCallback(
     async (p: MetricPeriod) => {
       if (!workspaceId) return;
       setLoading(true);
+      setLoadError(null);
       try {
         const [sum, posts, brands, platforms, recs, cpp, cpa, insightRows] = await Promise.all([
           getPerformanceSummary(workspaceId, p),
@@ -103,8 +106,8 @@ export default function AnalyticsScreen() {
         setRecommendations(recs);
         setCostPerPost(cpp);
         setCostPerAsset(cpa);
-      } catch {
-        // data unavailable — show empty state
+      } catch (error) {
+        setLoadError(error instanceof Error ? error.message : "Failed to load analytics data.");
       } finally {
         setLoading(false);
       }
@@ -123,30 +126,12 @@ export default function AnalyticsScreen() {
       try {
         const posts = await getTopPosts(workspaceId, period, key);
         setTopPosts(posts);
-      } catch {
-        // ignore
+      } catch (error) {
+        showToast(error instanceof Error ? error.message : "Failed to sort posts.", "error");
       }
     },
-    [workspaceId, period],
+    [workspaceId, period, showToast],
   );
-
-  const handleSync = useCallback(async () => {
-    if (!workspaceId) return;
-    setSyncing(true);
-    try {
-      const result = await syncMetrics(workspaceId);
-      setLastSync(result);
-      setLastSyncAt(new Date().toLocaleString());
-      await loadData(period);
-    } catch (e: unknown) {
-      const message = e instanceof Error ? e.message : "Could not sync platform metrics.";
-      setLastSync({ ok: false, synced: 0, results: [] });
-      setLastSyncAt(new Date().toLocaleString());
-      Alert.alert("Sync failed", message);
-    } finally {
-      setSyncing(false);
-    }
-  }, [workspaceId, period, loadData]);
 
   const handleGenerate = useCallback(async () => {
     if (!workspaceId) return;
@@ -162,14 +147,29 @@ export default function AnalyticsScreen() {
     }
   }, [workspaceId, period]);
 
+  const handleSync = useCallback(async () => {
+    if (!workspaceId || syncing) return;
+    setSyncing(true);
+    try {
+      const result = await syncMetrics(workspaceId);
+      setLastSyncAt(new Date().toISOString());
+      showToast(`Analytics sync complete: ${result.synced} post${result.synced === 1 ? "" : "s"} updated.`, "success");
+      await loadData(period);
+    } catch (error) {
+      showToast(error instanceof Error ? error.message : "Analytics sync failed.", "error");
+    } finally {
+      setSyncing(false);
+    }
+  }, [loadData, period, showToast, syncing, workspaceId]);
+
   const handleDismiss = useCallback(async (id: string) => {
     try {
       await dismissRecommendation(id);
       setRecommendations((prev) => prev.filter((r) => r.id !== id));
-    } catch {
-      // ignore
+    } catch (error) {
+      showToast(error instanceof Error ? error.message : "Failed to dismiss recommendation.", "error");
     }
-  }, []);
+  }, [showToast]);
 
   if (loadingWorkspace) {
     return (
@@ -179,39 +179,34 @@ export default function AnalyticsScreen() {
     );
   }
 
-  const syncByPlatform = (() => {
-    if (!lastSync?.results?.length) return [] as {
-      platform: string;
-      successCount: number;
-      failureCount: number;
-      errors: string[];
-    }[];
+  if (loadError && !loading) {
+    return (
+      <SafeAreaView style={{ flex: 1, backgroundColor: colors.background }}>
+        <ErrorState message={loadError} onRetry={() => loadData(period)} />
+      </SafeAreaView>
+    );
+  }
 
-    const grouped = new Map<string, {
-      successCount: number;
-      failureCount: number;
-      errors: string[];
-    }>();
+  const hasAnalyticsData =
+    summary !== null ||
+    topPosts.length > 0 ||
+    byBrand.length > 0 ||
+    byPlatform.length > 0 ||
+    accountInsights.length > 0;
 
-    for (const row of lastSync.results) {
-      const key = row.platform || "unknown";
-      const cur = grouped.get(key) ?? { successCount: 0, failureCount: 0, errors: [] };
-      if (row.success) {
-        cur.successCount += 1;
-      } else {
-        cur.failureCount += 1;
-        if (row.error && !cur.errors.includes(row.error)) {
-          cur.errors.push(row.error);
-        }
-      }
-      grouped.set(key, cur);
-    }
-
-    return Array.from(grouped.entries()).map(([platform, value]) => ({
-      platform,
-      ...value,
-    }));
-  })();
+  if (!loading && !hasAnalyticsData) {
+    return (
+      <SafeAreaView style={{ flex: 1, backgroundColor: colors.background }}>
+        <EmptyState
+          icon="insights"
+          title="No analytics yet"
+          subtitle="Connect a social account and publish a post to start collecting performance data."
+          ctaLabel="Connect an account"
+          onCta={() => router.push("/(tabs)/social-accounts" as never)}
+        />
+      </SafeAreaView>
+    );
+  }
 
   return (
     <SafeAreaView style={{ flex: 1, backgroundColor: colors.background }}>
@@ -230,35 +225,24 @@ export default function AnalyticsScreen() {
           <Text style={{ ...typography.h2, color: colors.textPrimary }}>
             Analytics
           </Text>
-          <Pressable
-            onPress={handleSync}
-            disabled={syncing}
-            style={({ pressed }) => ({
-              backgroundColor: pressed ? colors.surfaceAlt : colors.primarySoft,
-              borderRadius: radius.md,
-              paddingHorizontal: spacing.md,
-              paddingVertical: spacing.sm,
-              flexDirection: "row",
-              alignItems: "center",
-              gap: spacing.xs,
-              opacity: syncing ? 0.6 : 1,
-            })}
-            accessibilityRole="button"
-            accessibilityLabel="Sync platform metrics"
-          >
-            {syncing && (
-              <ActivityIndicator size="small" color={colors.primary} />
-            )}
-            <Text
-              style={{
-                ...typography.caption,
-                color: colors.primary,
-                fontWeight: "600",
-              }}
-            >
-              {syncing ? "Syncing…" : "Sync Metrics"}
+          <View style={{ alignItems: "flex-end", gap: spacing.xs }}>
+            <Text style={{ ...typography.caption, color: colors.textMuted }}>
+              {lastSyncAt
+                ? `Last synced ${new Date(lastSyncAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}`
+                : "Daily sync at 00:00 UTC"}
             </Text>
-          </Pressable>
+            <Pressable
+              onPress={handleSync}
+              disabled={syncing}
+              accessibilityRole="button"
+              accessibilityLabel="Sync analytics now"
+              style={{ opacity: syncing ? 0.5 : 1 }}
+            >
+              <Text style={{ ...typography.caption, color: colors.primary, fontWeight: "700" }}>
+                {syncing ? "Syncing…" : "Sync now"}
+              </Text>
+            </Pressable>
+          </View>
         </View>
 
         {/* Period tabs */}
@@ -267,69 +251,6 @@ export default function AnalyticsScreen() {
           activeKey={period}
           onChange={(key) => setPeriod(key as MetricPeriod)}
         />
-
-        {/* Last sync status */}
-        {lastSyncAt && (
-          <View
-            style={{
-              backgroundColor: colors.surface,
-              borderRadius: radius.md,
-              borderWidth: 1,
-              borderColor: colors.border,
-              padding: spacing.lg,
-              gap: spacing.sm,
-            }}
-          >
-            <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center" }}>
-              <Text style={{ ...typography.h3, color: colors.textPrimary }}>
-                Last Sync Status
-              </Text>
-              <Text style={{ ...typography.micro, color: colors.textMuted }}>
-                {lastSyncAt}
-              </Text>
-            </View>
-
-            <Text style={{ ...typography.caption, color: colors.textSecondary }}>
-              {lastSync?.synced ?? 0} posts checked
-            </Text>
-
-            {syncByPlatform.length === 0 ? (
-              <Text style={{ ...typography.caption, color: colors.textMuted }}>
-                No per-platform results were returned.
-              </Text>
-            ) : (
-              <View style={{ gap: spacing.sm }}>
-                {syncByPlatform.map((row) => (
-                  <View
-                    key={row.platform}
-                    style={{
-                      backgroundColor: colors.surfaceAlt,
-                      borderRadius: radius.sm,
-                      borderWidth: 1,
-                      borderColor: colors.border,
-                      padding: spacing.md,
-                      gap: spacing.xs,
-                    }}
-                  >
-                    <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center" }}>
-                      <Text style={{ ...typography.caption, color: colors.textPrimary, fontWeight: "600", textTransform: "capitalize" }}>
-                        {row.platform}
-                      </Text>
-                      <Text style={{ ...typography.micro, color: colors.textSecondary }}>
-                        {row.successCount} success · {row.failureCount} failed
-                      </Text>
-                    </View>
-                    {row.errors.length > 0 && (
-                      <Text style={{ ...typography.micro, color: colors.danger }}>
-                        {row.errors[0]}
-                      </Text>
-                    )}
-                  </View>
-                ))}
-              </View>
-            )}
-          </View>
-        )}
 
         {/* Summary metric cards */}
         {loading ? (

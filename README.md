@@ -33,6 +33,7 @@ EXPO_PUBLIC_SUPABASE_ANON_KEY=<anon-key>
 
 # Instagram / Meta (same Meta app as Facebook)
 EXPO_PUBLIC_INSTAGRAM_CLIENT_ID=<meta-app-id>
+EXPO_PUBLIC_INSTAGRAM_CONFIG_ID=<facebook-login-for-business-configuration-id>
 
 # Facebook Pages
 EXPO_PUBLIC_FACEBOOK_CLIENT_ID=<meta-app-id>
@@ -118,6 +119,22 @@ npx vercel --prod --yes
 
 Set the same `EXPO_PUBLIC_*` vars and the Inngest vars in the Vercel dashboard (or via `npx vercel env add`). They must exist before a production build — the bundle is static.
 
+## Scheduled Publishing Smoke Test
+
+Run this against a dedicated test user, connected social account, and disposable post. The test schedules and publishes the post, so it requires explicit confirmation:
+
+```powershell
+$env:SMOKE_SUPABASE_URL="https://<project-ref>.supabase.co"
+$env:SMOKE_SUPABASE_ANON_KEY="<anon-key>"
+$env:SMOKE_EMAIL="smoke-user@example.com"
+$env:SMOKE_PASSWORD="<password>"
+$env:SMOKE_POST_ID="<dedicated-post-id>"
+$env:SMOKE_CONFIRM="publish"
+npm run smoke:scheduled-publishing
+```
+
+The runner calls `schedule-post`, waits for the Inngest delay, and verifies that the targeted `publish_jobs` row reaches `done` and the post reaches `published`. Use `SMOKE_DELAY_SECONDS` and `SMOKE_TIMEOUT_SECONDS` to adjust timing.
+
 ---
 
 ## Project Structure
@@ -189,3 +206,15 @@ All types are generated from the live Supabase schema. To regenerate:
 npx supabase gen types typescript --project-id <project-ref> > types/database.ts
 ```
 
+## Automated Tests
+
+Run the unit tests with:
+
+```bash
+npm test
+```
+
+The suite covers authentication service behavior, workspace role permissions,
+scheduling and failed-post retries, scheduled publisher routing/failure handling,
+and image/video upload validation. The scheduled-publishing smoke test above
+remains an opt-in integration test because it publishes a real post.

@@ -1,4 +1,4 @@
-﻿import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useState } from "react";
 import {
   ActivityIndicator,
   Modal,
@@ -12,21 +12,23 @@ import { SafeAreaView } from "react-native-safe-area-context";
 import { useFocusEffect, useRouter } from "expo-router";
 import { radius, spacing, typography } from "@/constants/theme";
 import { useTheme } from "@/hooks/use-theme";
-import { useWorkspace } from "@/context/workspace-context";
+import { useToast } from "@/context/toast-context";
+import { canEdit, useWorkspace } from "@/context/workspace-context";
 import { AppTabs, TabItem } from "@/components/ui/AppTabs";
 import { CalendarGrid, DayDots } from "@/components/calendar/CalendarGrid";
 import { QueueList } from "@/components/calendar/QueueList";
 import { WeekView } from "@/components/calendar/WeekView";
 import { DayView } from "@/components/calendar/DayView";
+import { ErrorState } from "@/components/ui/ErrorState";
 import { PostDetailSheet } from "@/components/calendar/PostDetailSheet";
 import { getPosts, deletePost, approvePost, rejectPost } from "@/services/scheduling/postService";
 import {
   getQueue,
   retryFailedPost,
-  reschedulePost,
   QueueItem,
 } from "@/services/scheduling/publishQueueService";
-import { publishNow } from "@/services/scheduling/schedulerService";
+import { publishNow, schedulePost } from "@/services/scheduling/schedulerService";
+import { deviceTimeZone, futureSchedule, wallTimeFromInstant, type WallTime } from "@/services/scheduling/timeZone";
 import type { Database } from "@/types/database";
 
 type PostRow = Database["public"]["Tables"]["posts"]["Row"];
@@ -38,6 +40,20 @@ const TABS: TabItem[] = [
   { key: "queue", label: "Queue" },
   { key: "review", label: "Review" },
   { key: "failed", label: "Failed" },
+];
+
+const STATUS_FILTERS: { key: string; label: string; statuses?: string[] }[] = [
+  { key: "all", label: "All" },
+  { key: "scheduled", label: "Scheduled", statuses: ["scheduled", "approved", "publishing"] },
+  { key: "published", label: "Published", statuses: ["published"] },
+  { key: "failed", label: "Failed", statuses: ["failed"] },
+];
+
+const RANGE_FILTERS: { key: string; label: string; days?: number }[] = [
+  { key: "all", label: "All dates" },
+  { key: "7d", label: "±7 days", days: 7 },
+  { key: "30d", label: "±30 days", days: 30 },
+  { key: "90d", label: "±90 days", days: 90 },
 ];
 
 const MONTH_NAMES = [
@@ -61,7 +77,9 @@ function postDateKey(post: PostRow): string | null {
 export default function CalendarScreen() {
   const { colors } = useTheme();
   const router = useRouter();
-  const { workspaceId, loading: loadingWorkspace } = useWorkspace();
+  const { workspaceId, loading: loadingWorkspace, role } = useWorkspace();
+  const { showToast } = useToast();
+  const canWrite = canEdit(role);
 
   const now = new Date();
   const [activeTab, setActiveTab] = useState("month");
@@ -69,6 +87,8 @@ export default function CalendarScreen() {
   const [month, setMonth] = useState(now.getMonth());
   const [selectedDate, setSelectedDate] = useState<string | null>(null);
 
+  const [statusFilter, setStatusFilter] = useState("all");
+  const [rangeFilter, setRangeFilter] = useState("all");
   const [allPosts, setAllPosts] = useState<PostRow[]>([]);
   const [queueItems, setQueueItems] = useState<QueueItem[]>([]);
   const [loading, setLoading] = useState(false);
@@ -78,6 +98,7 @@ export default function CalendarScreen() {
   // Post detail sheet
   const [activePost, setActivePost] = useState<PostRow | null>(null);
   const [postSheetVisible, setPostSheetVisible] = useState(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
 
   const s = styles(colors);
 
@@ -86,6 +107,7 @@ export default function CalendarScreen() {
   const loadAll = useCallback(async () => {
     if (!workspaceId) return;
     setLoading(true);
+    setLoadError(null);
     try {
       const [posts, queue] = await Promise.all([
         getPosts(workspaceId), // all posts with scheduled_for
@@ -93,8 +115,8 @@ export default function CalendarScreen() {
       ]);
       setAllPosts(posts);
       setQueueItems(queue);
-    } catch {
-      // silently fail
+    } catch (error) {
+      setLoadError(error instanceof Error ? error.message : "Failed to load calendar data.");
     } finally {
       setLoading(false);
     }
@@ -112,16 +134,23 @@ export default function CalendarScreen() {
 
   const CALENDAR_STATUSES = ["scheduled", "published", "approved", "publishing", "failed"];
 
-  const scheduledPosts = useMemo(
-    () =>
-      allPosts.filter(
-        (p) =>
-          CALENDAR_STATUSES.includes(p.status) &&
-          (p.scheduled_for || p.published_at),
-      ),
+  const scheduledPosts = useMemo(() => {
+    const group = STATUS_FILTERS.find((f) => f.key === statusFilter)?.statuses;
+    const days = RANGE_FILTERS.find((f) => f.key === rangeFilter)?.days;
+    const nowMs = Date.now();
+    return allPosts.filter((p) => {
+      if (!CALENDAR_STATUSES.includes(p.status)) return false;
+      const iso = p.status === "published"
+        ? (p.published_at ?? p.scheduled_for)
+        : (p.scheduled_for ?? p.published_at);
+      if (!iso) return false;
+      if (group && !group.includes(p.status)) return false;
+      // Recent window: within N days before or after now
+      if (days && Math.abs(new Date(iso).getTime() - nowMs) > days * 86_400_000) return false;
+      return true;
+    });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [allPosts],
-  );
+  }, [allPosts, statusFilter, rangeFilter]);
 
   const reviewPosts = useMemo(
     () => allPosts.filter((p) => p.status === "ready_for_review"),
@@ -192,89 +221,115 @@ export default function CalendarScreen() {
 
   const handleEdit = useCallback(
     (postId: string) => {
+      if (!canWrite) return;
       closePostSheet();
       router.push({ pathname: "/modals/edit-post", params: { postId } });
     },
-    [closePostSheet, router],
+    [canWrite, closePostSheet, router],
   );
 
   const handlePublishNow = useCallback(
     async (postId: string) => {
+      if (!canWrite) return;
       try {
         await publishNow(postId);
         closePostSheet();
         await loadAll();
-      } catch { /* ignore */ }
+      } catch (error) {
+        showToast(error instanceof Error ? error.message : "Failed to publish post.", "error");
+      }
     },
-    [closePostSheet, loadAll],
+    [canWrite, closePostSheet, loadAll, showToast],
   );
 
   const handleDelete = useCallback(
     async (postId: string) => {
+      if (!canWrite) return;
       try {
         await deletePost(postId);
         closePostSheet();
         await loadAll();
-      } catch { /* ignore */ }
+      } catch (error) {
+        showToast(error instanceof Error ? error.message : "Failed to delete post.", "error");
+      }
     },
-    [closePostSheet, loadAll],
+    [canWrite, closePostSheet, loadAll, showToast],
   );
 
   const handleReschedule = useCallback(
     async (postId: string, newDateKey: string) => {
+      if (!canWrite) return;
       const post = allPosts.find((p) => p.id === postId);
       if (!post?.scheduled_for) return;
-      const dt = new Date(post.scheduled_for);
-      const [yr, mo, dy] = newDateKey.split("-").map(Number);
-      dt.setFullYear(yr, mo - 1, dy);
       try {
-        await reschedulePost(postId, dt.toISOString());
+        const zone = deviceTimeZone();
+        const local = wallTimeFromInstant(new Date(post.scheduled_for), zone);
+        const instant = futureSchedule({ ...local, date: newDateKey }, zone);
+        await schedulePost(postId, instant, post.scheduled_timezone ?? zone);
         await loadAll();
-      } catch { /* ignore */ }
+      } catch (error) {
+        showToast(error instanceof Error ? error.message : "Failed to reschedule post.", "error");
+      }
     },
-    [allPosts, loadAll],
+    [allPosts, canWrite, loadAll, showToast],
   );
 
   const handleRescheduleTime = useCallback(
-    async (postId: string, newScheduledFor: string) => {
+    async (postId: string, newScheduledFor: WallTime) => {
+      if (!canWrite) return;
       try {
-        await reschedulePost(postId, newScheduledFor);
+        const post = allPosts.find((p) => p.id === postId);
+        if (!post?.scheduled_for) return;
+        const zone = deviceTimeZone();
+        const instant = futureSchedule(newScheduledFor, zone);
+        await schedulePost(postId, instant, post.scheduled_timezone ?? zone);
         await loadAll();
-      } catch { /* ignore */ }
+      } catch (error) {
+        showToast(error instanceof Error ? error.message : "Failed to reschedule post.", "error");
+      }
     },
-    [loadAll],
+    [allPosts, canWrite, loadAll, showToast],
   );
 
   const handleRetry = useCallback(
     async (postId: string) => {
+      if (!canWrite) return;
       try {
         await retryFailedPost(postId);
         await loadAll();
-      } catch { /* ignore */ }
+      } catch (error) {
+        showToast(error instanceof Error ? error.message : "Failed to retry post.", "error");
+      }
     },
-    [loadAll],
+    [canWrite, loadAll, showToast],
   );
 
   const handleApprove = useCallback(
     async (postId: string) => {
+      if (!canWrite) return;
       try {
         await approvePost(postId);
         closePostSheet();
         await loadAll();
-      } catch { /* ignore */ }
+      } catch (error) {
+        showToast(error instanceof Error ? error.message : "Failed to approve post.", "error");
+      }
     },
-    [closePostSheet, loadAll],
+    [canWrite, closePostSheet, loadAll, showToast],
   );
 
   const handleReject = useCallback(
     async (postId: string, feedback: string) => {
+      if (!canWrite) return;
       try {
         await rejectPost(postId, feedback);
         closePostSheet();
         await loadAll();
-      } catch { /* ignore */ }
+      } catch (error) {
+        showToast(error instanceof Error ? error.message : "Failed to reject post.", "error");
+      }
     },
-    [closePostSheet, loadAll],
+    [canWrite, closePostSheet, loadAll, showToast],
   );
 
   // ── Loading guard ─────────────────────────────────────────────────────────────
@@ -283,6 +338,14 @@ export default function CalendarScreen() {
     return (
       <SafeAreaView style={s.safeArea}>
         <ActivityIndicator color={colors.primary} style={{ marginTop: spacing["3xl"] }} />
+      </SafeAreaView>
+    );
+  }
+
+  if (loadError && !loading) {
+    return (
+      <SafeAreaView style={s.safeArea}>
+        <ErrorState message={loadError} onRetry={loadAll} />
       </SafeAreaView>
     );
   }
@@ -297,6 +360,40 @@ export default function CalendarScreen() {
       </View>
 
       <AppTabs tabs={TABS} activeKey={activeTab} onChange={setActiveTab} />
+
+      {["day", "week", "month"].includes(activeTab) && (
+        <View style={s.filterBar}>
+          {[
+            { options: STATUS_FILTERS, value: statusFilter, set: setStatusFilter },
+            { options: RANGE_FILTERS, value: rangeFilter, set: setRangeFilter },
+          ].map((row, i) => (
+            <ScrollView key={i} horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={s.filterRow}>
+              {row.options.map((opt) => {
+                const active = row.value === opt.key;
+                return (
+                  <Pressable
+                    key={opt.key}
+                    onPress={() => row.set(opt.key)}
+                    accessibilityRole="button"
+                    accessibilityState={{ selected: active }}
+                    style={[
+                      s.chip,
+                      {
+                        backgroundColor: active ? colors.primary : colors.surface,
+                        borderColor: active ? colors.primary : colors.border,
+                      },
+                    ]}
+                  >
+                    <Text style={{ ...typography.caption, color: active ? "#fff" : colors.textPrimary }}>
+                      {opt.label}
+                    </Text>
+                  </Pressable>
+                );
+              })}
+            </ScrollView>
+          ))}
+        </View>
+      )}
 
       <ScrollView style={{ flex: 1 }} contentContainerStyle={s.scrollContent}>
         {loading && (
@@ -521,6 +618,9 @@ export default function CalendarScreen() {
         onApprove={handleApprove}
         onReject={handleReject}
         onRetry={handleRetry}
+        canEdit={canWrite}
+        canPublish={canWrite}
+        canDelete={canWrite}
       />
     </SafeAreaView>
   );
@@ -535,6 +635,18 @@ function styles(colors: any) {
       paddingBottom: spacing.md,
       borderBottomWidth: 1,
       borderBottomColor: colors.border,
+    },
+    filterBar: {
+      paddingHorizontal: spacing.xl,
+      paddingTop: spacing.md,
+      gap: spacing.sm,
+    },
+    filterRow: { gap: spacing.sm },
+    chip: {
+      paddingHorizontal: spacing.md,
+      paddingVertical: spacing.xs,
+      borderRadius: radius.xl,
+      borderWidth: 1,
     },
     scrollContent: { padding: spacing.xl, paddingBottom: spacing["3xl"] },
     monthNav: {

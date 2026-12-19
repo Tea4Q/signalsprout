@@ -31,15 +31,26 @@ Instagram publishing uses the **Meta Graph API** via a Facebook Developer app.
 3. Choose **Business** as the app type.
 4. Give the app a name (e.g. "SignalSprout") and enter your business email.
 
-### 2. Add the Instagram Graph API Product
+### 2. Configure Facebook Login for Business
 
-1. In your app dashboard, click **Add Product**.
-2. Find **Instagram Graph API** and click **Set Up**.
-3. Under **Instagram Graph API → Settings**, add your Instagram Business Account.
+1. In your app dashboard, open **Facebook Login for Business → Configurations**.
+2. Create an Instagram Graph API configuration using a **User access token**.
+3. Add the permissions SignalSprout needs:
+   - `instagram_basic`
+   - `instagram_content_publish`
+   - `instagram_manage_insights` (for analytics)
+   - `pages_show_list`
+   - `pages_read_engagement`
+4. Save the configuration and copy its **Configuration ID**.
+
+> SignalSprout uses this Business Login configuration ID in the OAuth URL. The permissions
+> are selected in the Meta configuration; they are not sent as a `scope` query parameter.
+> While the Meta app is unpublished, the Facebook account authorizing must have a role on
+> this exact app (a Page role alone is not sufficient).
 
 ### 3. Set Required Permissions
 
-In **App Review → Permissions and Features**, request:
+For development, add the permissions above under **App Review → Permissions and Features**.
 
 | Permission | Purpose |
 |---|---|
@@ -53,7 +64,7 @@ In **App Review → Permissions and Features**, request:
 
 ### 4. Set the OAuth Redirect URI
 
-In **Facebook Login → Settings → Valid OAuth Redirect URIs**, add:
+In **Facebook Login for Business → Settings → Valid OAuth Redirect URIs**, add:
 
 ```
 https://signalsprout.vercel.app/oauth/callback
@@ -76,11 +87,15 @@ exp://localhost:8081/--/oauth/callback
 | Variable | Where | Value |
 |---|---|---|
 | `EXPO_PUBLIC_INSTAGRAM_CLIENT_ID` | `.env.local` + Vercel | Your Meta App ID |
+| `EXPO_PUBLIC_INSTAGRAM_CONFIG_ID` | `.env.local` + Vercel | Configuration ID from Facebook Login for Business |
 | `INSTAGRAM_CLIENT_SECRET` | Supabase secrets | Your Meta App Secret |
 
 ```bash
 supabase secrets set INSTAGRAM_CLIENT_SECRET=<meta-app-secret>
 ```
+
+`EXPO_PUBLIC_*` values are bundled at build time. After changing the Vercel value, redeploy
+SignalSprout for the new configuration ID to take effect.
 
 ### 6. Connect in SignalSprout
 
@@ -238,10 +253,13 @@ In **App Settings → Permissions**, enable:
 | Scope | Purpose |
 |---|---|
 | `boards:read` | List boards |
+| `boards:write` | Permission required by Pinterest when creating a pin |
 | `pins:read` | Read pins |
 | `pins:write` | Create pins |
 | `user_accounts:read` | Read user profile |
 | `analytics:read` | Fetch analytics |
+
+Existing Pinterest connections must be reconnected after this permission is enabled and the updated app is deployed.
 
 ### 3. Set the OAuth Redirect URI
 

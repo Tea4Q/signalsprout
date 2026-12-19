@@ -11,38 +11,37 @@ import {
 import { useLocalSearchParams, useRouter } from "expo-router";
 import { radius, spacing, typography } from "@/constants/theme";
 import { useTheme } from "@/hooks/use-theme";
-import { useWorkspace } from "@/context/workspace-context";
+import { canEdit, useWorkspace } from "@/context/workspace-context";
 import { ScheduleForm } from "@/components/calendar/ScheduleForm";
 import { schedulePost } from "@/services/scheduling/schedulerService";
 import { getPost } from "@/services/scheduling/postService";
 import { AppButton } from "@/components/ui/AppButton";
 import { AppBadge } from "@/components/ui/AppBadge";
 import type { Database } from "@/types/database";
+import { defaultWallTime, deviceTimeZone, futureSchedule, wallTimeFromInstant, type WallTime } from "@/services/scheduling/timeZone";
 
 type PostRow = Database["public"]["Tables"]["posts"]["Row"];
-
-// Default schedule = tomorrow at 10:00
-function defaultScheduleDate(): Date {
-  const d = new Date();
-  d.setDate(d.getDate() + 1);
-  d.setHours(10, 0, 0, 0);
-  return d;
-}
 
 export default function SchedulePostModal() {
   const { colors } = useTheme();
   const router = useRouter();
-  const { workspaceId } = useWorkspace();
+  const { workspaceId, role } = useWorkspace();
+  const canWrite = canEdit(role);
   const params = useLocalSearchParams<{ postId?: string }>();
 
   const [post, setPost] = useState<PostRow | null>(null);
   const [loadingPost, setLoadingPost] = useState(true);
-  const [scheduledFor, setScheduledFor] = useState<Date>(defaultScheduleDate());
+  const [scheduledFor, setScheduledFor] = useState<WallTime>(defaultWallTime);
+  const [timeZone, setTimeZone] = useState(deviceTimeZone);
   const [socialAccountId, setSocialAccountId] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const s = styles(colors);
+
+  useEffect(() => {
+    if (!canWrite) router.back();
+  }, [canWrite, router]);
   const postId = params.postId;
 
   useEffect(() => {
@@ -54,7 +53,9 @@ export default function SchedulePostModal() {
       .then((p) => {
         setPost(p);
         if (p.social_account_id) setSocialAccountId(p.social_account_id);
-        if (p.scheduled_for) setScheduledFor(new Date(p.scheduled_for));
+        const zone = p.scheduled_timezone ?? deviceTimeZone();
+        setTimeZone(zone);
+        if (p.scheduled_for) setScheduledFor(wallTimeFromInstant(new Date(p.scheduled_for), zone));
       })
       .catch(() => setError("Failed to load post."))
       .finally(() => setLoadingPost(false));
@@ -66,8 +67,11 @@ export default function SchedulePostModal() {
       setError("Please select a social account.");
       return;
     }
-    if (scheduledFor <= new Date()) {
-      setError("Please choose a future date and time.");
+    let instant: string;
+    try {
+      instant = futureSchedule(scheduledFor, timeZone);
+    } catch (e: unknown) {
+      setError(e instanceof Error ? e.message : "Invalid scheduled time.");
       return;
     }
 
@@ -80,14 +84,14 @@ export default function SchedulePostModal() {
           updatePost(postId, { social_account_id: socialAccountId }),
         );
       }
-      await schedulePost(postId, scheduledFor.toISOString());
+      await schedulePost(postId, instant, timeZone);
       router.back();
     } catch (e: unknown) {
       setError(e instanceof Error ? e.message : "Scheduling failed.");
     } finally {
       setSaving(false);
     }
-  }, [postId, socialAccountId, scheduledFor, post, router]);
+  }, [postId, socialAccountId, scheduledFor, timeZone, post, router]);
 
   if (!workspaceId || loadingPost) {
     return (
@@ -155,6 +159,8 @@ export default function SchedulePostModal() {
           workspaceId={workspaceId}
           platform={platform}
           scheduledFor={scheduledFor}
+          timeZone={timeZone}
+          onChangeTimeZone={setTimeZone}
           socialAccountId={socialAccountId}
           onChangeDate={setScheduledFor}
           onChangeSocialAccount={setSocialAccountId}
@@ -173,7 +179,6 @@ export default function SchedulePostModal() {
   );
 }
 
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
 function styles(colors: any) {
   return StyleSheet.create({
     safeArea: {

@@ -15,7 +15,7 @@ import { SafeAreaView } from "react-native-safe-area-context";
 import { useLocalSearchParams, useRouter } from "expo-router";
 import { radius, spacing, typography } from "@/constants/theme";
 import { useTheme } from "@/hooks/use-theme";
-import { useWorkspace } from "@/context/workspace-context";
+import { canEdit, useWorkspace } from "@/context/workspace-context";
 import { CaptionEditor } from "@/components/content/CaptionEditor";
 import { CreativePreview } from "@/components/content/CreativePreview";
 import { HashtagList } from "@/components/content/HashtagList";
@@ -40,6 +40,7 @@ import { uploadExternalImage, uploadVideo } from "@/services/content/assetServic
 import { AssetPickerSheet } from "@/components/assets/AssetPickerSheet";
 import { supabase } from "@/lib/supabase";
 import type { Database } from "@/types/database";
+import { defaultWallTime, deviceTimeZone, futureSchedule, wallTimeFromInstant, type WallTime } from "@/services/scheduling/timeZone";
 
 type PostRow = Database["public"]["Tables"]["posts"]["Row"];
 type PostStatus = Database["public"]["Enums"]["post_status"];
@@ -55,20 +56,14 @@ const STATUS_BADGE: Record<PostStatus, { label: string; variant: BadgeVariant }>
   archived: { label: "Archived", variant: "neutral" },
 };
 
-function defaultScheduleDate(): Date {
-  const d = new Date();
-  d.setDate(d.getDate() + 1);
-  d.setHours(10, 0, 0, 0);
-  return d;
-}
-
 // Posts in these states cannot be edited
 const READ_ONLY_STATUSES: PostStatus[] = ["published", "publishing", "archived"];
 
 export default function EditPostModal() {
   const { colors } = useTheme();
   const router = useRouter();
-  const { workspaceId } = useWorkspace();
+  const { workspaceId, role } = useWorkspace();
+  const canWrite = canEdit(role);
   const params = useLocalSearchParams<{ postId?: string }>();
   const postId = params.postId;
 
@@ -81,7 +76,8 @@ export default function EditPostModal() {
   const [destinationUrl, setDestinationUrl] = useState("");
 
   const [isScheduled, setIsScheduled] = useState(false);
-  const [scheduledFor, setScheduledFor] = useState<Date>(defaultScheduleDate());
+  const [scheduledFor, setScheduledFor] = useState<WallTime>(defaultWallTime);
+  const [timeZone, setTimeZone] = useState(deviceTimeZone);
   const [socialAccountId, setSocialAccountId] = useState<string | null>(null);
   const [socialAccounts, setSocialAccounts] = useState<SelectOption[]>([]);
 
@@ -102,6 +98,10 @@ export default function EditPostModal() {
   const s = styles(colors);
 
   useEffect(() => {
+    if (!canWrite) router.back();
+  }, [canWrite, router]);
+
+  useEffect(() => {
     if (!postId) {
       setLoadingPost(false);
       return;
@@ -115,7 +115,9 @@ export default function EditPostModal() {
         setDestinationUrl(p.destination_url ?? "");
         const scheduled = p.status === "scheduled" || (p.status === "failed" && !!p.scheduled_for);
         setIsScheduled(scheduled);
-        if (p.scheduled_for) setScheduledFor(new Date(p.scheduled_for));
+        const zone = p.scheduled_timezone ?? deviceTimeZone();
+        setTimeZone(zone);
+        if (p.scheduled_for) setScheduledFor(wallTimeFromInstant(new Date(p.scheduled_for), zone));
         if (p.social_account_id) setSocialAccountId(p.social_account_id);
 
         // Load social accounts for the post's platform
@@ -236,13 +238,16 @@ export default function EditPostModal() {
       return;
     }
 
+    let scheduledAt: string | null = null;
     if (isScheduled) {
       if (!socialAccountId) {
         setError("Please select a social account.");
         return;
       }
-      if (scheduledFor <= new Date()) {
-        setError("Please choose a future date and time.");
+      try {
+        scheduledAt = futureSchedule(scheduledFor, timeZone);
+      } catch (e: unknown) {
+        setError(e instanceof Error ? e.message : "Invalid scheduled time.");
         return;
       }
     }
@@ -274,8 +279,8 @@ export default function EditPostModal() {
           destination_url: destinationUrl.trim() || null,
           social_account_id: socialAccountId,
         });
-        if (isScheduled) {
-          await schedulePost(postId, scheduledFor.toISOString());
+        if (scheduledAt) {
+          await schedulePost(postId, scheduledAt, timeZone);
         }
         router.back();
       }
@@ -292,6 +297,7 @@ export default function EditPostModal() {
     destinationUrl,
     isScheduled,
     scheduledFor,
+    timeZone,
     socialAccountId,
     image,
     existingImageUrl,
@@ -726,6 +732,8 @@ export default function EditPostModal() {
                   workspaceId={workspaceId}
                   platform={post.platform as "instagram" | "pinterest"}
                   scheduledFor={scheduledFor}
+                  timeZone={timeZone}
+                  onChangeTimeZone={setTimeZone}
                   socialAccountId={socialAccountId}
                   onChangeDate={setScheduledFor}
                   onChangeSocialAccount={setSocialAccountId}

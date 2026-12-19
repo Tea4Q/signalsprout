@@ -1,4 +1,4 @@
-import React, { useCallback, useState } from "react";
+import React, { useCallback, useEffect, useState } from "react";
 import {
   ActivityIndicator,
   Platform,
@@ -13,7 +13,7 @@ import {
 import { useRouter } from "expo-router";
 import { radius, spacing, typography } from "@/constants/theme";
 import { useTheme } from "@/hooks/use-theme";
-import { useWorkspace } from "@/context/workspace-context";
+import { canManageCosts, useWorkspace } from "@/context/workspace-context";
 import { addCreditPurchase } from "@/services/finance/creditService";
 import { AppButton } from "@/components/ui/AppButton";
 
@@ -39,8 +39,13 @@ function toDateInputValue(d: Date): string {
 export default function AddCreditModal() {
   const { colors } = useTheme();
   const router = useRouter();
-  const { workspaceId } = useWorkspace();
+  const { workspaceId, role } = useWorkspace();
+  const canWrite = canManageCosts(role);
   const s = styles(colors);
+
+  useEffect(() => {
+    if (!canWrite) router.back();
+  }, [canWrite, router]);
 
   const [vendor, setVendor] = useState("");
   const [amountUSD, setAmountUSD] = useState("");
@@ -239,7 +244,6 @@ export default function AddCreditModal() {
           label={saving ? "Saving…" : "Save Credit Purchase"}
           onPress={handleSave}
           disabled={saving}
-          style={{ marginTop: spacing.md }}
         />
       </ScrollView>
     </SafeAreaView>
@@ -277,7 +281,7 @@ function styles(colors: ReturnType<typeof import("@/hooks/use-theme").useTheme>[
     chip: {
       paddingHorizontal: spacing.md,
       paddingVertical: spacing.sm,
-      borderRadius: radius.full ?? 999,
+      borderRadius: 999,
       borderWidth: 1,
       borderColor: colors.border,
       backgroundColor: colors.surface,

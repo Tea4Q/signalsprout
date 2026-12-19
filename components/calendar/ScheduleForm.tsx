@@ -7,6 +7,8 @@ import { radius, spacing, typography } from "../../constants/theme";
 import { useTheme } from "../../hooks/use-theme";
 import { supabase } from "../../lib/supabase";
 import { AppSelect, SelectOption } from "../ui/AppSelect";
+import { AppInput } from "../ui/AppInput";
+import type { WallTime } from "../../services/scheduling/timeZone";
 
 import type { Database } from "../../types/database";
 
@@ -15,35 +17,28 @@ type PlatformType = Database["public"]["Enums"]["platform_type"];
 interface ScheduleFormProps {
   workspaceId: string;
   platform: PlatformType;
-  scheduledFor: Date;
+  scheduledFor: WallTime;
+  timeZone: string;
+  onChangeTimeZone: (timeZone: string) => void;
   socialAccountId: string | null;
-  onChangeDate: (date: Date) => void;
+  onChangeDate: (date: WallTime) => void;
   onChangeSocialAccount: (id: string) => void;
   /** When true, the account selector is hidden (rendered by the parent instead) */
   hideAccountSelector?: boolean;
-}
-
-// Formats a Date to "YYYY-MM-DD" for <input type="date">
-function toDateInputValue(d: Date): string {
-  const y = d.getFullYear();
-  const m = String(d.getMonth() + 1).padStart(2, "0");
-  const day = String(d.getDate()).padStart(2, "0");
-  return `${y}-${m}-${day}`;
-}
-
-// Formats a Date to "HH:MM" for <input type="time">
-function toTimeInputValue(d: Date): string {
-  return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+  hideTimeZone?: boolean;
 }
 
 export function ScheduleForm({
   workspaceId,
   platform,
   scheduledFor,
+  timeZone,
+  onChangeTimeZone,
   socialAccountId,
   onChangeDate,
   onChangeSocialAccount,
   hideAccountSelector = false,
+  hideTimeZone = false,
 }: ScheduleFormProps) {
   const { colors } = useTheme();
   const [accounts, setAccounts] = useState<SelectOption[]>([]);
@@ -51,6 +46,7 @@ export function ScheduleForm({
   const [showTimePicker, setShowTimePicker] = useState(false);
 
   useEffect(() => {
+    if (hideAccountSelector) return;
     supabase
       .from("social_accounts")
       .select("id, account_name, platform")
@@ -67,35 +63,21 @@ export function ScheduleForm({
           onChangeSocialAccount(options[0].value);
         }
       });
-  }, [workspaceId, platform, socialAccountId, onChangeSocialAccount]);
+  }, [workspaceId, platform, socialAccountId, onChangeSocialAccount, hideAccountSelector]);
 
-  const formattedDate = scheduledFor.toLocaleDateString(undefined, {
-    weekday: "short",
-    month: "short",
-    day: "numeric",
-    year: "numeric",
-  });
-
-  const formattedTime = scheduledFor.toLocaleTimeString(undefined, {
-    hour: "2-digit",
-    minute: "2-digit",
-  });
+  const pickerValue = new Date(`${scheduledFor.date}T${scheduledFor.time}:00Z`);
 
   const handleDateChange = (_: DateTimePickerEvent, selected?: Date) => {
     if (Platform.OS !== "ios") setShowDatePicker(false);
     if (selected) {
-      const newDate = new Date(selected);
-      newDate.setHours(scheduledFor.getHours(), scheduledFor.getMinutes());
-      onChangeDate(newDate);
+      onChangeDate({ ...scheduledFor, date: selected.toISOString().slice(0, 10) });
     }
   };
 
   const handleTimeChange = (_: DateTimePickerEvent, selected?: Date) => {
     if (Platform.OS !== "ios") setShowTimePicker(false);
     if (selected) {
-      const newDate = new Date(scheduledFor);
-      newDate.setHours(selected.getHours(), selected.getMinutes());
-      onChangeDate(newDate);
+      onChangeDate({ ...scheduledFor, time: selected.toISOString().slice(11, 16) });
     }
   };
 
@@ -124,19 +106,14 @@ export function ScheduleForm({
         </Text>
 
         {Platform.OS === "web" ? (
-          // @ts-expect-error — web-only HTML input
           <input
             type="date"
             title="Select date"
             aria-label="Select date"
-            value={toDateInputValue(scheduledFor)}
-            min={toDateInputValue(new Date())}
+            value={scheduledFor.date}
             onChange={(e: React.ChangeEvent<HTMLInputElement>) => {
               if (!e.target.value) return;
-              const [y, m, d] = e.target.value.split("-").map(Number);
-              const newDate = new Date(scheduledFor);
-              newDate.setFullYear(y, m - 1, d);
-              onChangeDate(newDate);
+              onChangeDate({ ...scheduledFor, date: e.target.value });
             }}
             style={inputStyle}
           />
@@ -157,15 +134,15 @@ export function ScheduleForm({
               accessibilityLabel="Select date"
             >
               <Text style={{ ...typography.body, color: colors.textPrimary }}>
-                {formattedDate}
+                {scheduledFor.date}
               </Text>
             </Pressable>
             {showDatePicker && (
               <DateTimePicker
-                value={scheduledFor}
+                value={pickerValue}
                 mode="date"
+                timeZoneName="UTC"
                 display={Platform.OS === "ios" ? "inline" : "default"}
-                minimumDate={new Date()}
                 onChange={handleDateChange}
               />
             )}
@@ -180,18 +157,14 @@ export function ScheduleForm({
         </Text>
 
         {Platform.OS === "web" ? (
-          // @ts-expect-error — web-only HTML input
           <input
             type="time"
             title="Select time"
             aria-label="Select time"
-            value={toTimeInputValue(scheduledFor)}
+            value={scheduledFor.time}
             onChange={(e: React.ChangeEvent<HTMLInputElement>) => {
               if (!e.target.value) return;
-              const [h, min] = e.target.value.split(":").map(Number);
-              const newDate = new Date(scheduledFor);
-              newDate.setHours(h, min);
-              onChangeDate(newDate);
+              onChangeDate({ ...scheduledFor, time: e.target.value });
             }}
             style={inputStyle}
           />
@@ -212,13 +185,14 @@ export function ScheduleForm({
               accessibilityLabel="Select time"
             >
               <Text style={{ ...typography.body, color: colors.textPrimary }}>
-                {formattedTime}
+                {scheduledFor.time}
               </Text>
             </Pressable>
             {showTimePicker && (
               <DateTimePicker
-                value={scheduledFor}
+                value={pickerValue}
                 mode="time"
+                timeZoneName="UTC"
                 display={Platform.OS === "ios" ? "spinner" : "default"}
                 onChange={handleTimeChange}
               />
@@ -226,6 +200,17 @@ export function ScheduleForm({
           </>
         )}
       </View>
+
+      {!hideTimeZone && (
+        <AppInput
+          label="Timezone"
+          value={timeZone}
+          onChangeText={onChangeTimeZone}
+          placeholder="America/New_York"
+          autoCapitalize="none"
+          autoCorrect={false}
+        />
+      )}
 
       {/* Social account selector — hidden when parent renders it at a higher level */}
       {!hideAccountSelector && (

@@ -1,14 +1,14 @@
 import { AppBadge } from "@/components/ui/AppBadge";
 import { AppButton } from "@/components/ui/AppButton";
 import { AppCard } from "@/components/ui/AppCard";
-import { AppInput } from "@/components/ui/AppInput";
-import { AppSelect, SelectOption } from "@/components/ui/AppSelect";
-import { AppTextarea } from "@/components/ui/AppTextarea";
+import { SelectOption } from "@/components/ui/AppSelect";
 import { EmptyState } from "@/components/ui/EmptyState";
-import { radius, spacing, typography } from "@/constants/theme";
+import { CampaignCreateModal } from "@/components/workspace/CampaignCreateModal";
+import { spacing, typography } from "@/constants/theme";
 import { useTheme } from "@/hooks/use-theme";
+import { canManageWorkspaceContent, useWorkspace } from "@/context/workspace-context";
 import { getBrands } from "@/services/workspace/brandService";
-import { getCampaigns, createCampaign } from "@/services/workspace/campaignService";
+import { getCampaigns } from "@/services/workspace/campaignService";
 import type { Database } from "@/types/database";
 import { useLocalSearchParams } from "expo-router";
 import React, { useCallback, useEffect, useState } from "react";
@@ -16,10 +16,7 @@ import {
   ActivityIndicator,
   Alert,
   FlatList,
-  Modal,
-  Pressable,
   Text,
-  TouchableWithoutFeedback,
   View,
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
@@ -44,20 +41,14 @@ function formatDate(dateStr: string | null): string {
 export default function CampaignsScreen() {
   const { colors } = useTheme();
   const { workspaceId } = useLocalSearchParams<{ workspaceId: string }>();
+  const { role } = useWorkspace();
+  const canWrite = canManageWorkspaceContent(role);
 
   const [campaigns, setCampaigns] = useState<CampaignRow[]>([]);
   const [brands, setBrands] = useState<BrandRow[]>([]);
   const [loading, setLoading] = useState(true);
 
-  // Create modal state
   const [modalVisible, setModalVisible] = useState(false);
-  const [campaignName, setCampaignName] = useState("");
-  const [goal, setGoal] = useState("");
-  const [brandId, setBrandId] = useState<string | null>(null);
-  const [startDate, setStartDate] = useState("");
-  const [endDate, setEndDate] = useState("");
-  const [errors, setErrors] = useState<Record<string, string>>({});
-  const [creating, setCreating] = useState(false);
 
   const brandOptions: SelectOption[] = brands.map((b) => ({ label: b.name, value: b.id }));
 
@@ -70,6 +61,8 @@ export default function CampaignsScreen() {
       ]);
       setCampaigns(campaignData);
       setBrands(brandsData);
+    } catch (err: unknown) {
+      Alert.alert("Error", err instanceof Error ? err.message : "Failed to load campaigns.");
     } finally {
       setLoading(false);
     }
@@ -78,44 +71,6 @@ export default function CampaignsScreen() {
   useEffect(() => {
     fetchData();
   }, [fetchData]);
-
-  function openModal() {
-    setCampaignName("");
-    setGoal("");
-    setBrandId(null);
-    setStartDate("");
-    setEndDate("");
-    setErrors({});
-    setModalVisible(true);
-  }
-
-  async function handleCreate() {
-    const newErrors: Record<string, string> = {};
-    if (!campaignName.trim()) newErrors.campaignName = "Campaign name is required.";
-    if (!brandId) newErrors.brandId = "Brand is required.";
-    if (Object.keys(newErrors).length > 0) {
-      setErrors(newErrors);
-      return;
-    }
-    setErrors({});
-    setCreating(true);
-    try {
-      await createCampaign({
-        workspace_id: workspaceId!,
-        brand_id: brandId!,
-        name: campaignName.trim(),
-        goal: goal.trim() || null,
-        start_date: startDate.trim() || null,
-        end_date: endDate.trim() || null,
-      });
-      setModalVisible(false);
-      fetchData();
-    } catch (err: unknown) {
-      Alert.alert("Error", err instanceof Error ? err.message : "Failed to create campaign.");
-    } finally {
-      setCreating(false);
-    }
-  }
 
   function brandName(id: string) {
     return brands.find((b) => b.id === id)?.name ?? "—";
@@ -139,8 +94,8 @@ export default function CampaignsScreen() {
             icon="campaign"
             title="No campaigns yet"
             subtitle="Create your first campaign to plan and track your marketing efforts."
-            ctaLabel="Create Campaign"
-            onCta={openModal}
+            ctaLabel={canWrite ? "Create Campaign" : undefined}
+            onCta={canWrite ? () => setModalVisible(true) : undefined}
           />
         ) : (
           <FlatList
@@ -181,103 +136,23 @@ export default function CampaignsScreen() {
               </AppCard>
             )}
             ListFooterComponent={
-              <AppButton label="New Campaign" onPress={openModal} variant="secondary" />
+              <AppButton label="New Campaign" onPress={() => setModalVisible(true)} variant="secondary" />
             }
           />
         )}
       </View>
 
-      {/* Create Campaign Modal */}
-      <Modal
-        visible={modalVisible}
-        transparent
-        animationType="slide"
-        onRequestClose={() => setModalVisible(false)}
-      >
-        <TouchableWithoutFeedback onPress={() => setModalVisible(false)}>
-          <View style={{ flex: 1, backgroundColor: "rgba(0,0,0,0.5)", justifyContent: "flex-end" }}>
-            <TouchableWithoutFeedback>
-              <View
-                style={{
-                  backgroundColor: colors.surface,
-                  borderTopLeftRadius: radius.xl,
-                  borderTopRightRadius: radius.xl,
-                  padding: spacing.xl,
-                  paddingBottom: spacing["3xl"],
-                  gap: spacing.lg,
-                }}
-              >
-                <Text style={{ ...typography.h3, color: colors.textPrimary }}>
-                  New Campaign
-                </Text>
-
-                <AppInput
-                  label="Campaign Name"
-                  value={campaignName}
-                  onChangeText={setCampaignName}
-                  placeholder="Summer Launch"
-                  error={errors.campaignName}
-                />
-
-                <AppSelect
-                  label="Brand"
-                  value={brandId}
-                  options={brandOptions}
-                  onChange={setBrandId}
-                  placeholder="Select brand"
-                  error={errors.brandId}
-                />
-
-                <AppTextarea
-                  label="Goal"
-                  value={goal}
-                  onChangeText={setGoal}
-                  placeholder="What do you want to achieve?"
-                  numberOfLines={3}
-                />
-
-                <View style={{ flexDirection: "row", gap: spacing.md }}>
-                  <View style={{ flex: 1 }}>
-                    <AppInput
-                      label="Start Date"
-                      value={startDate}
-                      onChangeText={setStartDate}
-                      placeholder="YYYY-MM-DD"
-                      keyboardType="numbers-and-punctuation"
-                    />
-                  </View>
-                  <View style={{ flex: 1 }}>
-                    <AppInput
-                      label="End Date"
-                      value={endDate}
-                      onChangeText={setEndDate}
-                      placeholder="YYYY-MM-DD"
-                      keyboardType="numbers-and-punctuation"
-                    />
-                  </View>
-                </View>
-
-                <View style={{ flexDirection: "row", gap: spacing.md }}>
-                  <View style={{ flex: 1 }}>
-                    <AppButton
-                      label="Cancel"
-                      onPress={() => setModalVisible(false)}
-                      variant="secondary"
-                    />
-                  </View>
-                  <View style={{ flex: 1 }}>
-                    <AppButton
-                      label="Create"
-                      onPress={handleCreate}
-                      loading={creating}
-                    />
-                  </View>
-                </View>
-              </View>
-            </TouchableWithoutFeedback>
-          </View>
-        </TouchableWithoutFeedback>
-      </Modal>
+      {modalVisible && workspaceId && (
+        <CampaignCreateModal
+          workspaceId={workspaceId}
+          brands={brandOptions}
+          onClose={() => setModalVisible(false)}
+          onCreated={() => {
+            setModalVisible(false);
+            void fetchData();
+          }}
+        />
+      )}
     </SafeAreaView>
   );
 }

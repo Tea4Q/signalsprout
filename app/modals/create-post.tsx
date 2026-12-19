@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import {
   ActivityIndicator,
   Image,
@@ -12,10 +12,12 @@ import {
   View,
 } from "react-native";
 import { useRouter } from "expo-router";
+import { randomUUID } from "expo-crypto";
 import { radius, spacing, typography } from "@/constants/theme";
 import { useTheme } from "@/hooks/use-theme";
-import { useWorkspace } from "@/context/workspace-context";
+import { canEdit, useWorkspace } from "@/context/workspace-context";
 import { PromptBuilder, PromptBuilderValues } from "@/components/content/PromptBuilder";
+import { MultiPlatformSchedule } from "@/components/content/MultiPlatformSchedule";
 import { CaptionEditor } from "@/components/content/CaptionEditor";
 import { HashtagList } from "@/components/content/HashtagList";
 import { CreativePreview } from "@/components/content/CreativePreview";
@@ -23,6 +25,7 @@ import { generateContent, GeneratedContent } from "@/services/content/contentGen
 import { generateImage, GeneratedImage } from "@/services/content/imageGenerationService";
 import { createPost, linkPostAsset } from "@/services/scheduling/postService";
 import { publishNow, schedulePost } from "@/services/scheduling/schedulerService";
+import { applySharedSchedule, buildPlatformPostPlans, buildScheduledPlatformPostPlans, createPlatformPosts, createScheduledPlatformPosts, sharedCaptionText, validateMultiPlatformAction, type PlatformPostResult } from "@/services/scheduling/multiPlatformPostService";
 import { uploadExternalImage,
   uploadVideo,
   setAsCharacterReference,
@@ -37,29 +40,36 @@ import { AppInput } from "@/components/ui/AppInput";
 import { AppSelect, SelectOption } from "@/components/ui/AppSelect";
 import { ScheduleForm } from "@/components/calendar/ScheduleForm";
 import { supabase } from "@/lib/supabase";
+import { POSTING_PLATFORMS, type PlatformSettings } from "@/types/posting";
+import { defaultWallTime, deviceTimeZone, futureSchedule, type WallTime } from "@/services/scheduling/timeZone";
 
 const TOTAL_STEPS = 4;
 
 const DEFAULT_FORM: PromptBuilderValues = {
   brand_id: "",
+  campaign_id: "",
   platform: "instagram",
+  platforms: ["instagram"],
   content_type: "",
   tone: "",
   cta: "",
   source_material: "",
 };
 
-function defaultScheduleDate(): Date {
-  const d = new Date();
-  d.setDate(d.getDate() + 1);
-  d.setHours(10, 0, 0, 0);
-  return d;
+function defaultPlatformSettings(): PlatformSettings {
+  return {
+    instagram: { socialAccountId: null, scheduledFor: defaultWallTime() },
+    facebook: { socialAccountId: null, scheduledFor: defaultWallTime() },
+    pinterest: { socialAccountId: null, scheduledFor: defaultWallTime() },
+    tiktok: { socialAccountId: null, scheduledFor: defaultWallTime() },
+  };
 }
 
 export default function CreatePostModal() {
   const { colors } = useTheme();
   const router = useRouter();
-  const { workspaceId } = useWorkspace();
+  const { workspaceId, role } = useWorkspace();
+  const canWrite = canEdit(role);
 
   const [step, setStep] = useState(1);
   const [form, setForm] = useState<PromptBuilderValues>(DEFAULT_FORM);
@@ -90,13 +100,28 @@ export default function CreatePostModal() {
   const [publishing, setPublishing] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [isScheduled, setIsScheduled] = useState(false);
-  const [scheduledFor, setScheduledFor] = useState<Date>(defaultScheduleDate());
+  const [scheduledFor, setScheduledFor] = useState<WallTime>(defaultWallTime);
+  const [timeZone, setTimeZone] = useState(deviceTimeZone);
+  const [scheduleMode, setScheduleMode] = useState<"same" | "custom">("same");
   const [socialAccountId, setSocialAccountId] = useState<string | null>(null);
   const [socialAccounts, setSocialAccounts] = useState<SelectOption[]>([]);
   const [pinTitle, setPinTitle] = useState("");
   const [newHashtag, setNewHashtag] = useState("");
+  const [platformSettings, setPlatformSettings] = useState<PlatformSettings>(defaultPlatformSettings);
+  const [multiAccountsLoading, setMultiAccountsLoading] = useState(false);
+  const [multiAccountsError, setMultiAccountsError] = useState<string | null>(null);
+  const [batchResults, setBatchResults] = useState<PlatformPostResult[] | null>(null);
+  const batchRunning = useRef(false);
 
   const s = styles(colors);
+
+  useEffect(() => {
+    if (!canWrite) router.back();
+  }, [canWrite, router]);
+
+  useEffect(() => {
+    setPlatformSettings(defaultPlatformSettings());
+  }, [workspaceId, form.brand_id]);
 
   // ── Fetch brand details (name, website, social avatar) for preview ────────
   useEffect(() => {
@@ -135,7 +160,7 @@ export default function CreatePostModal() {
 
   // ── Step 4: load social accounts for the selected platform ───────────────
   useEffect(() => {
-    if (step !== 4 || !workspaceId) return;
+    if (step !== 4 || !workspaceId || form.platforms.length !== 1) return;
     supabase
       .from("social_accounts")
       .select("id, account_name, platform")
@@ -153,20 +178,24 @@ export default function CreatePostModal() {
           setSocialAccountId(null);
         }
       });
-  }, [step, workspaceId, form.platform, socialAccountId]);
+  }, [step, workspaceId, form.platform, form.platforms.length, socialAccountId]);
 
   // ── Reset mediaType when platform changes to one that doesn't support video ──
   useEffect(() => {
-    if (form.platform !== "instagram" && form.platform !== "tiktok") {
+    if (mediaType === "video" && form.platforms.length > 1 &&
+      form.platforms.some((platform) => platform === "pinterest" || platform === "facebook")) {
+      setImage(null);
+      setMediaType("image");
+    } else if (form.platforms.length === 1 && form.platform !== "instagram" && form.platform !== "tiktok") {
       setMediaType("image");
     }
-  }, [form.platform]);
+  }, [form.platform, form.platforms, mediaType]);
 
   // ── Step 1 → Step 2: generate content ──────────────────────────────────────
   const handleGenerate = useCallback(async () => {
     if (!workspaceId) return;
-    if (!form.brand_id || !form.content_type || !form.tone) {
-      setError("Please select a brand, content type, and tone.");
+    if (!form.brand_id || !form.platforms.length || !form.content_type || !form.tone) {
+      setError("Please select a brand, at least one platform, a content type, and a tone.");
       return;
     }
     setError(null);
@@ -303,11 +332,12 @@ export default function CreatePostModal() {
         setError("Facebook video publishing is not available yet. Use an image or text post for now.");
         return;
       }
-      if (scheduledFor <= new Date()) {
-        setError("Scheduled time must be in the future.");
+      try {
+        scheduledAt = futureSchedule(scheduledFor, timeZone);
+      } catch (e: unknown) {
+        setError(e instanceof Error ? e.message : "Invalid scheduled time.");
         return;
       }
-      scheduledAt = scheduledFor.toISOString();
     }
 
     setError(null);
@@ -315,6 +345,7 @@ export default function CreatePostModal() {
     try {
       const post = await createPost({
         brand_id: form.brand_id,
+        campaign_id: form.campaign_id || null,
         workspace_id: workspaceId,
         platform: form.platform,
         hook: content?.hook ?? null,
@@ -323,8 +354,7 @@ export default function CreatePostModal() {
         title: form.platform === "pinterest" ? (pinTitle.trim() || null) : null,
         destination_url: destinationUrl.trim() || null,
         media_type: mediaType,
-        status: schedule ? "scheduled" : "draft",
-        scheduled_for: scheduledAt,
+        status: "draft",
         social_account_id: socialAccountId ?? null,
       });
       if (image) {
@@ -334,7 +364,7 @@ export default function CreatePostModal() {
         }
       }
       if (scheduledAt) {
-        await schedulePost(post.id, scheduledAt);
+        await schedulePost(post.id, scheduledAt, timeZone);
       }
       router.back();
     } catch (e: unknown) {
@@ -342,7 +372,7 @@ export default function CreatePostModal() {
     } finally {
       setSaving(false);
     }
-  }, [form, workspaceId, content, caption, hashtags, pinTitle, destinationUrl, mediaType, image, isCharacterRef, scheduledFor, socialAccountId, router]);
+  }, [form, workspaceId, content, caption, hashtags, pinTitle, destinationUrl, mediaType, image, isCharacterRef, scheduledFor, timeZone, socialAccountId, router]);
 
   // ── Step 4: publish immediately ───────────────────────────────────────────
   const handlePublishNow = useCallback(async () => {
@@ -364,6 +394,7 @@ export default function CreatePostModal() {
     try {
       const post = await createPost({
         brand_id: form.brand_id,
+        campaign_id: form.campaign_id || null,
         workspace_id: workspaceId,
         platform: form.platform,
         hook: content?.hook ?? null,
@@ -391,8 +422,89 @@ export default function CreatePostModal() {
     }
   }, [form, workspaceId, content, caption, hashtags, pinTitle, destinationUrl, mediaType, image, isCharacterRef, socialAccountId, router]);
 
+  const handleMultiPlatformAction = useCallback(async (action: "draft" | "schedule" | "publish") => {
+    if (!workspaceId || form.platforms.length < 2 || batchResults || saving || publishing || batchRunning.current) return;
+    if (multiAccountsLoading || multiAccountsError) {
+      setError(multiAccountsError ?? "Wait for social accounts to finish loading.");
+      return;
+    }
+    const effectiveSettings = scheduleMode === "same"
+      ? applySharedSchedule(platformSettings, form.platforms, scheduledFor)
+      : platformSettings;
+    const validationError = action === "schedule" ? null : validateMultiPlatformAction({
+      action,
+      platforms: form.platforms,
+      settings: effectiveSettings,
+      timeZone,
+      hasMedia: !!image,
+      mediaType,
+      caption,
+      hashtags,
+      hook: content?.hook ?? null,
+      now: new Date(),
+    });
+    if (validationError) {
+      setError(validationError);
+      return;
+    }
+
+    batchRunning.current = true;
+    setError(null);
+    if (action === "publish") setPublishing(true);
+    else setSaving(true);
+    let dispatchStarted = false;
+    try {
+      if (image && isCharacterRef && mediaType === "image") {
+        await setAsCharacterReference(image.asset_id, form.brand_id);
+      }
+      const planInput = {
+        groupId: randomUUID(),
+        platforms: form.platforms,
+        settings: effectiveSettings,
+        timeZone,
+        pinTitle,
+        sharedPost: {
+          workspace_id: workspaceId,
+          brand_id: form.brand_id,
+          campaign_id: form.campaign_id || null,
+          hook: content?.hook ?? null,
+          caption,
+          hashtags,
+          destination_url: destinationUrl.trim() || null,
+          media_type: mediaType,
+        },
+      };
+      if (action === "schedule") {
+        const plans = buildScheduledPlatformPostPlans({ ...planInput, hasMedia: !!image, mediaType, now: new Date() });
+        dispatchStarted = true;
+        setBatchResults(await createScheduledPlatformPosts(plans, image?.asset_id ?? null));
+      } else {
+        const plans = buildPlatformPostPlans({ ...planInput, action });
+        dispatchStarted = true;
+        setBatchResults(await createPlatformPosts(plans, action, image?.asset_id ?? null));
+      }
+    } catch (e: unknown) {
+      if (dispatchStarted) {
+        setBatchResults(form.platforms.map((platform) => ({
+          platform,
+          postId: null,
+          success: false,
+          message: "The result is uncertain. Check Content Studio and the platform before retrying.",
+        })));
+      } else {
+        batchRunning.current = false;
+        setError(e instanceof Error ? e.message : "Could not prepare the posts.");
+      }
+    } finally {
+      setSaving(false);
+      setPublishing(false);
+    }
+  }, [workspaceId, form, batchResults, saving, publishing, multiAccountsLoading, multiAccountsError, platformSettings, scheduleMode, scheduledFor, timeZone, image, mediaType, caption, hashtags, content, isCharacterRef, pinTitle, destinationUrl]);
+
   const handleBack = () => {
-    if (step > 1) setStep((s) => s - 1);
+    if (saving || publishing) return;
+    if (batchResults) router.back();
+    else if (step > 1) setStep((s) => s - 1);
     else router.back();
   };
 
@@ -411,9 +523,9 @@ export default function CreatePostModal() {
     <SafeAreaView style={s.safeArea}>
       {/* Header */}
       <View style={s.header}>
-        <Pressable onPress={handleBack} accessibilityRole="button" accessibilityLabel="Back">
+        <Pressable onPress={handleBack} disabled={saving || publishing} accessibilityRole="button" accessibilityLabel="Back">
           <Text style={{ ...typography.body, color: colors.secondary }}>
-            {step === 1 ? "Cancel" : "Back"}
+            {batchResults ? "Close" : step === 1 ? "Cancel" : "Back"}
           </Text>
         </Pressable>
         <Text style={{ ...typography.h3, color: colors.textPrimary }}>
@@ -486,7 +598,10 @@ export default function CreatePostModal() {
             <CaptionEditor
               value={caption}
               onChange={setCaption}
-              platform={form.platform}
+              platform={form.platforms.includes("pinterest") ? "pinterest" : form.platform}
+              label={form.platforms.length > 1 ? "Shared Caption" : "Caption"}
+              characterCount={form.platforms.length > 1 && form.platforms.includes("pinterest") ? sharedCaptionText(caption, hashtags).length : undefined}
+              countLabel={form.platforms.length > 1 && form.platforms.includes("pinterest") ? "Caption and hashtags" : undefined}
             />
 
             <HashtagList
@@ -495,7 +610,7 @@ export default function CreatePostModal() {
             />
 
             {/* Pinterest extras */}
-            {form.platform === "pinterest" && (
+            {form.platforms.includes("pinterest") && (
               <>
                 <View style={{ gap: spacing.xs }}>
                   <Text style={{ ...typography.caption, color: colors.textSecondary }}>
@@ -552,7 +667,8 @@ export default function CreatePostModal() {
         {step === 3 && content && (
           <View style={{ gap: spacing.xl }}>
             {/* Media type toggle — Instagram, TikTok & Facebook */}
-            {(form.platform === "instagram" || form.platform === "tiktok" || form.platform === "facebook") && (
+            {(form.platform === "instagram" || form.platform === "tiktok" || form.platform === "facebook") &&
+              (form.platforms.length === 1 || form.platforms.every((platform) => platform === "instagram" || platform === "tiktok")) && (
               <View style={[s.mediaTypeTabs, { backgroundColor: colors.surfaceAlt, borderColor: colors.border }]}>
                 {(["image", "video"] as const).map((type) => (
                   <Pressable
@@ -814,8 +930,31 @@ export default function CreatePostModal() {
         )}
 
         {/* ── Step 4: Review & Edit ── */}
-        {step === 4 && (
+        {step === 4 && batchResults && (
+          <View style={{ gap: spacing.lg }}>
+            <Text style={{ ...typography.h3, color: colors.textPrimary }}>Platform results</Text>
+            {batchResults.map((result) => (
+              <View key={result.platform} style={s.infoBox}>
+                <Text style={{ ...typography.body, color: result.success ? colors.textPrimary : colors.danger }}>
+                  {POSTING_PLATFORMS.find((platform) => platform.value === result.platform)?.label}: {result.message}
+                </Text>
+                {result.postId && (
+                  <Text style={{ ...typography.caption, color: colors.textMuted }}>Post ID: {result.postId}</Text>
+                )}
+              </View>
+            ))}
+            <AppButton label="Done" onPress={() => router.back()} />
+          </View>
+        )}
+        {step === 4 && !batchResults && (
           <View style={{ gap: spacing.xl }}>
+            {form.platforms.length > 1 && (
+              <Text style={{ ...typography.caption, color: colors.textSecondary }}>
+                One shared caption and creative will be used for {form.platforms.map((platform) =>
+                  POSTING_PLATFORMS.find((item) => item.value === platform)?.label ?? platform
+                ).join(", ")}. The preview is optimized for {form.platform}.
+              </Text>
+            )}
             {/* Platform card preview with inline editing */}
             <View style={s.pinCard}>
               {/* Card header */}
@@ -907,7 +1046,7 @@ export default function CreatePostModal() {
               {/* Editable content area */}
               <View style={s.pinContent}>
                 {/* Pin Title — Pinterest only */}
-                {form.platform === "pinterest" && (
+                {form.platforms.includes("pinterest") && (
                   <View style={s.pinFieldGroup}>
                     <Text style={{ ...typography.micro, color: colors.textMuted, textTransform: "uppercase", fontWeight: "600", letterSpacing: 0.6, marginBottom: spacing.xs }}>
                       Pin Title
@@ -988,7 +1127,7 @@ export default function CreatePostModal() {
             </View>
 
             {/* Social account picker */}
-            {socialAccounts.length > 0 ? (
+            {form.platforms.length === 1 && (socialAccounts.length > 0 ? (
               <AppSelect
                 label={`${form.platform.charAt(0).toUpperCase()}${form.platform.slice(1)} Account`}
                 value={socialAccountId}
@@ -1002,7 +1141,7 @@ export default function CreatePostModal() {
                   No {form.platform} account connected. Go to Social Accounts to connect one.
                 </Text>
               </View>
-            )}
+            ))}
 
             {/* Schedule toggle */}
             <View style={s.scheduleRow}>
@@ -1021,11 +1160,43 @@ export default function CreatePostModal() {
               />
             </View>
 
-            {isScheduled && workspaceId && (
+            {form.platforms.length > 1 && workspaceId && (
+              <>
+                {!!multiAccountsError && (
+                  <Text style={{ ...typography.caption, color: colors.danger }}>
+                    Could not load social accounts: {multiAccountsError}
+                  </Text>
+                )}
+                <MultiPlatformSchedule
+                  workspaceId={workspaceId}
+                  brandId={form.brand_id}
+                  platforms={form.platforms}
+                  settings={platformSettings}
+                  setSettings={setPlatformSettings}
+                  scheduled={isScheduled}
+                  mode={scheduleMode}
+                  onChangeMode={(mode) => {
+                    if (mode === "custom" && scheduleMode === "same") {
+                      setPlatformSettings((current) => applySharedSchedule(current, form.platforms, scheduledFor));
+                    }
+                    setScheduleMode(mode);
+                  }}
+                  sharedSchedule={scheduledFor}
+                  onChangeSharedSchedule={setScheduledFor}
+                  timeZone={timeZone}
+                  onChangeTimeZone={setTimeZone}
+                  onLoadingChange={setMultiAccountsLoading}
+                  onErrorChange={setMultiAccountsError}
+                />
+              </>
+            )}
+            {form.platforms.length === 1 && isScheduled && workspaceId && (
               <ScheduleForm
                 workspaceId={workspaceId}
                 platform={form.platform}
                 scheduledFor={scheduledFor}
+                timeZone={timeZone}
+                onChangeTimeZone={setTimeZone}
                 socialAccountId={socialAccountId}
                 onChangeDate={setScheduledFor}
                 onChangeSocialAccount={setSocialAccountId}
@@ -1036,14 +1207,14 @@ export default function CreatePostModal() {
             <View style={{ gap: spacing.md }}>
               <AppButton
                 label={publishing ? "Publishing…" : "Publish Now"}
-                onPress={handlePublishNow}
-                disabled={publishing || saving || !socialAccountId}
+                onPress={() => form.platforms.length > 1 ? handleMultiPlatformAction("publish") : handlePublishNow()}
+                disabled={publishing || saving || (form.platforms.length === 1 && !socialAccountId)}
                 loading={publishing}
               />
               {isScheduled ? (
                 <AppButton
                   label={saving ? "Scheduling…" : "Schedule Post"}
-                  onPress={() => handleSave(true)}
+                  onPress={() => form.platforms.length > 1 ? handleMultiPlatformAction("schedule") : handleSave(true)}
                   disabled={saving || publishing}
                   loading={saving}
                   variant="secondary"
@@ -1051,7 +1222,7 @@ export default function CreatePostModal() {
               ) : (
                 <AppButton
                   label={saving ? "Saving…" : "Save as Draft"}
-                  onPress={() => handleSave(false)}
+                  onPress={() => form.platforms.length > 1 ? handleMultiPlatformAction("draft") : handleSave(false)}
                   disabled={saving || publishing}
                   loading={saving}
                   variant="secondary"
@@ -1076,17 +1247,6 @@ export default function CreatePostModal() {
   );
 }
 
-function SummaryRow({ label, value }: { label: string; value: string }) {
-  const { colors } = useTheme();
-  return (
-    <View style={{ flexDirection: "row", justifyContent: "space-between", paddingVertical: spacing.xs }}>
-      <Text style={{ ...typography.caption, color: colors.textSecondary }}>{label}</Text>
-      <Text style={{ ...typography.caption, color: colors.textPrimary, fontWeight: "600" }}>{value}</Text>
-    </View>
-  );
-}
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
 function styles(colors: any) {
   return StyleSheet.create({
     safeArea: {

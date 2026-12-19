@@ -253,10 +253,13 @@ In **App Settings → Permissions**, enable:
 | Scope | Purpose |
 |---|---|
 | `boards:read` | List boards |
+| `boards:write` | Permission required by Pinterest when creating a pin |
 | `pins:read` | Read pins |
 | `pins:write` | Create pins |
 | `user_accounts:read` | Read user profile |
 | `analytics:read` | Fetch analytics |
+
+Existing Pinterest connections must be reconnected after this permission is enabled and the updated app is deployed.
 
 ### 3. Set the OAuth Redirect URI
 

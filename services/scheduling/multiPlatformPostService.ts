@@ -25,12 +25,22 @@ export interface PlatformPostResult {
   message: string;
 }
 
+export interface ScheduledPlatformPostPlan {
+  plan: PlatformPostPlan;
+  action: "schedule" | "draft";
+  validationError: string | null;
+}
+
 export function applySharedSchedule(settings: PlatformSettings, platforms: PostingPlatform[], scheduledFor: WallTime): PlatformSettings {
   const next = { ...settings };
   for (const platform of platforms) {
     next[platform] = { ...settings[platform], scheduledFor };
   }
   return next;
+}
+
+export function sharedCaptionText(caption: string, hashtags: string[]): string {
+  return [caption, hashtags.join(" ")].filter(Boolean).join("\n\n");
 }
 
 function errorMessage(error: unknown): string {
@@ -78,9 +88,10 @@ export function validateMultiPlatformAction(input: {
       }
     }
   }
-  const captionText = [caption, hashtags.join(" ")].filter(Boolean).join("\n\n");
+  const captionText = sharedCaptionText(caption, hashtags);
   if (platforms.includes("pinterest") && captionText.length > 500) {
-    return "The shared caption and hashtags must fit Pinterest's 500-character limit.";
+    const excess = captionText.length - 500;
+    return `The shared caption and hashtags exceed Pinterest's 500-character limit by ${excess} character${excess === 1 ? "" : "s"}.`;
   }
   if (platforms.includes("instagram") && captionText.length > 2200) {
     return "The shared caption and hashtags must fit Instagram's 2,200-character limit.";
@@ -113,6 +124,47 @@ export function buildPlatformPostPlans(input: {
       social_account_id: input.settings[platform].socialAccountId,
     },
   }));
+}
+
+export function buildScheduledPlatformPostPlans(input: Omit<Parameters<typeof buildPlatformPostPlans>[0], "action"> & {
+  hasMedia: boolean;
+  mediaType: "image" | "video";
+  now: Date;
+}): ScheduledPlatformPostPlan[] {
+  return input.platforms.map((platform) => {
+    const validationError = validateMultiPlatformAction({
+      action: "schedule",
+      platforms: [platform],
+      settings: input.settings,
+      hasMedia: input.hasMedia,
+      mediaType: input.mediaType,
+      caption: input.sharedPost.caption ?? "",
+      hashtags: input.sharedPost.hashtags ?? [],
+      hook: input.sharedPost.hook ?? null,
+      now: input.now,
+      timeZone: input.timeZone,
+    });
+    const action = validationError ? "draft" : "schedule";
+    const [plan] = buildPlatformPostPlans({ ...input, platforms: [platform], action });
+    return { plan, action, validationError };
+  });
+}
+
+export async function createScheduledPlatformPosts(
+  plans: ScheduledPlatformPostPlan[],
+  assetId: string | null,
+): Promise<PlatformPostResult[]> {
+  const results: PlatformPostResult[] = [];
+  for (const { plan, action, validationError } of plans) {
+    const [result] = await createPlatformPosts([plan], action, assetId);
+    if (validationError) {
+      result.message = result.success
+        ? `Saved as draft instead of scheduling: ${validationError}`
+        : `${result.message} Scheduling validation: ${validationError}`;
+    }
+    results.push(result);
+  }
+  return results;
 }
 
 export async function createPlatformPosts(

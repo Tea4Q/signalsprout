@@ -100,7 +100,7 @@ Select a connected account for each platform and either publish immediately or s
 - **Schedule** — creates a publish job that fires at the chosen time via Inngest.
 - **Publish Now** — sends the post immediately via the `publish-now` Edge Function.
 
-Multiple platforms produce separate posts linked to the same concept and campaign. Results are reported per platform. If a request fails, check Content Studio and the social platform before retrying; the publish outcome may be uncertain.
+Multiple platforms produce separate posts linked to the same concept and campaign. When scheduling, platforms that pass validation are scheduled; platforms blocked by validation errors are saved as drafts instead. The results explain each outcome, and drafts can be edited separately in Content Studio. If a request fails, check Content Studio and the social platform before retrying; the publish outcome may be uncertain.
 
 ---
 

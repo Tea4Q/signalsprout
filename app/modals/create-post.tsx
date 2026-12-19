@@ -25,7 +25,7 @@ import { generateContent, GeneratedContent } from "@/services/content/contentGen
 import { generateImage, GeneratedImage } from "@/services/content/imageGenerationService";
 import { createPost, linkPostAsset } from "@/services/scheduling/postService";
 import { publishNow, schedulePost } from "@/services/scheduling/schedulerService";
-import { applySharedSchedule, buildPlatformPostPlans, createPlatformPosts, validateMultiPlatformAction, type PlatformPostResult } from "@/services/scheduling/multiPlatformPostService";
+import { applySharedSchedule, buildPlatformPostPlans, buildScheduledPlatformPostPlans, createPlatformPosts, createScheduledPlatformPosts, sharedCaptionText, validateMultiPlatformAction, type PlatformPostResult } from "@/services/scheduling/multiPlatformPostService";
 import { uploadExternalImage,
   uploadVideo,
   setAsCharacterReference,
@@ -431,7 +431,7 @@ export default function CreatePostModal() {
     const effectiveSettings = scheduleMode === "same"
       ? applySharedSchedule(platformSettings, form.platforms, scheduledFor)
       : platformSettings;
-    const validationError = validateMultiPlatformAction({
+    const validationError = action === "schedule" ? null : validateMultiPlatformAction({
       action,
       platforms: form.platforms,
       settings: effectiveSettings,
@@ -457,12 +457,11 @@ export default function CreatePostModal() {
       if (image && isCharacterRef && mediaType === "image") {
         await setAsCharacterReference(image.asset_id, form.brand_id);
       }
-      const plans = buildPlatformPostPlans({
+      const planInput = {
         groupId: randomUUID(),
         platforms: form.platforms,
         settings: effectiveSettings,
         timeZone,
-        action,
         pinTitle,
         sharedPost: {
           workspace_id: workspaceId,
@@ -474,9 +473,16 @@ export default function CreatePostModal() {
           destination_url: destinationUrl.trim() || null,
           media_type: mediaType,
         },
-      });
-      dispatchStarted = true;
-      setBatchResults(await createPlatformPosts(plans, action, image?.asset_id ?? null));
+      };
+      if (action === "schedule") {
+        const plans = buildScheduledPlatformPostPlans({ ...planInput, hasMedia: !!image, mediaType, now: new Date() });
+        dispatchStarted = true;
+        setBatchResults(await createScheduledPlatformPosts(plans, image?.asset_id ?? null));
+      } else {
+        const plans = buildPlatformPostPlans({ ...planInput, action });
+        dispatchStarted = true;
+        setBatchResults(await createPlatformPosts(plans, action, image?.asset_id ?? null));
+      }
     } catch (e: unknown) {
       if (dispatchStarted) {
         setBatchResults(form.platforms.map((platform) => ({
@@ -594,6 +600,8 @@ export default function CreatePostModal() {
               onChange={setCaption}
               platform={form.platforms.includes("pinterest") ? "pinterest" : form.platform}
               label={form.platforms.length > 1 ? "Shared Caption" : "Caption"}
+              characterCount={form.platforms.length > 1 && form.platforms.includes("pinterest") ? sharedCaptionText(caption, hashtags).length : undefined}
+              countLabel={form.platforms.length > 1 && form.platforms.includes("pinterest") ? "Caption and hashtags" : undefined}
             />
 
             <HashtagList

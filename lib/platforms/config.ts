@@ -99,7 +99,7 @@ export const PLATFORMS: Record<PlatformId, PlatformConfig> = {
       `https://www.pinterest.com/oauth/?${buildQuery({
         client_id: clientId,
         redirect_uri: redirectUri,
-        scope: "boards:read,pins:read,pins:write,user_accounts:read",
+        scope: "boards:read,boards:write,pins:read,pins:write,user_accounts:read",
         response_type: "code",
         state,
       })}`,

@@ -6,6 +6,26 @@ describe("Instagram OAuth configuration", () => {
     delete process.env.EXPO_PUBLIC_INSTAGRAM_CONFIG_ID;
   });
 
+  describe("Pinterest OAuth configuration", () => {
+    it("requests board write permission along with pin publishing permissions", () => {
+      const url = new URL(
+        PLATFORMS.pinterest.buildAuthUrl({
+          clientId: "pinterest-app-id",
+          redirectUri: "https://signalsprout.vercel.app/oauth/callback",
+          state: "oauth-state",
+        }),
+      );
+
+      expect(url.searchParams.get("scope")?.split(",")).toEqual([
+        "boards:read",
+        "boards:write",
+        "pins:read",
+        "pins:write",
+        "user_accounts:read",
+      ]);
+    });
+  });
+
   it("uses the Facebook Login for Business configuration instead of scopes", () => {
     process.env.EXPO_PUBLIC_INSTAGRAM_CONFIG_ID = "instagram-config";
 

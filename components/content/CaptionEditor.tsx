@@ -15,6 +15,8 @@ interface CaptionEditorProps {
   onChange: (text: string) => void;
   platform: "instagram" | "pinterest" | "facebook" | "tiktok";
   label?: string;
+  characterCount?: number;
+  countLabel?: string;
 }
 
 export function CaptionEditor({
@@ -22,11 +24,13 @@ export function CaptionEditor({
   onChange,
   platform,
   label = "Caption",
+  characterCount,
+  countLabel,
 }: CaptionEditorProps) {
   const { colors } = useTheme();
   const [focused, setFocused] = useState(false);
   const limit = CHAR_LIMITS[platform];
-  const count = value.length;
+  const count = characterCount ?? value.length;
   const overLimit = count > limit;
 
   return (
@@ -48,7 +52,7 @@ export function CaptionEditor({
             fontWeight: overLimit ? "600" : "400",
           }}
         >
-          {count}/{limit}
+          {countLabel ? `${countLabel}: ` : ""}{count}/{limit}
         </Text>
       </View>
 
@@ -81,7 +85,7 @@ export function CaptionEditor({
 
       {overLimit && (
         <Text style={{ ...typography.caption, color: colors.danger }}>
-          Caption exceeds {platform} limit of {limit} characters.
+          {countLabel ?? "Caption"} exceeds {platform} limit of {limit} characters by {count - limit}.
         </Text>
       )}
     </View>

@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { applySharedSchedule, buildPlatformPostPlans, createPlatformPosts, validateMultiPlatformAction, type PlatformPostPlan } from "@/services/scheduling/multiPlatformPostService";
+import { applySharedSchedule, buildPlatformPostPlans, buildScheduledPlatformPostPlans, createPlatformPosts, createScheduledPlatformPosts, sharedCaptionText, validateMultiPlatformAction, type PlatformPostPlan } from "@/services/scheduling/multiPlatformPostService";
 import type { PlatformSettings } from "@/types/posting";
 
 const mocks = vi.hoisted(() => ({
@@ -114,6 +114,70 @@ describe("multi-platform posts", () => {
       expect(validateMultiPlatformAction({ ...input, mediaType: "video" })).toContain("shared video");
       expect(validateMultiPlatformAction({ ...input, caption: "a".repeat(500) })).toContain("500-character");
       expect(validateMultiPlatformAction({ ...input, action: "draft", hasMedia: false })).toBeNull();
+    });
+
+    it("counts the published Pinterest description including hashtags and separators", () => {
+      expect(sharedCaptionText("", ["#one", "#two"])).toBe("#one #two");
+      expect(sharedCaptionText("caption", [])).toBe("caption");
+      const caption = "a".repeat(493);
+      const hashtags = ["#one"];
+      expect(sharedCaptionText(caption, hashtags).length).toBe(499);
+      expect(validateMultiPlatformAction({ ...input, caption: `${caption}a`, hashtags })).toBeNull();
+      expect(validateMultiPlatformAction({ ...input, caption: `${caption}aa`, hashtags }))
+        .toContain("by 1 character.");
+      expect(validateMultiPlatformAction({ ...input, caption: `${caption}aaa`, hashtags }))
+        .toContain("by 2 characters.");
+    });
+
+    it("schedules valid platforms and saves a too-long Pinterest caption as a draft", async () => {
+      const caption = "a".repeat(500);
+      const scheduledPlans = buildScheduledPlatformPostPlans({
+        sharedPost: { workspace_id: "workspace-1", brand_id: "brand-1", caption, hashtags: ["#example"] },
+        groupId: "group-1",
+        platforms: input.platforms,
+        settings,
+        pinTitle: "Pin title",
+        timeZone: input.timeZone,
+        hasMedia: true,
+        mediaType: "image",
+        now: input.now,
+      });
+
+      const results = await createScheduledPlatformPosts(scheduledPlans, "asset-1");
+
+      expect(mocks.schedulePost.mock.calls).toEqual([["instagram-post", "2099-01-01T10:00:00.000Z", "UTC"]]);
+      expect(mocks.createPost.mock.calls.map(([post]) => post)).toMatchObject([
+        { platform: "instagram", caption, hashtags: ["#example"], publication_group_id: "group-1", status: "draft" },
+        { platform: "pinterest", caption, hashtags: ["#example"], publication_group_id: "group-1", status: "draft", title: "Pin title" },
+      ]);
+      expect(mocks.linkPostAsset.mock.calls).toEqual([["instagram-post", "asset-1"], ["pinterest-post", "asset-1"]]);
+      expect(results[0]).toMatchObject({ success: true, message: "Scheduled." });
+      expect(results[1]).toMatchObject({ success: true, postId: "pinterest-post" });
+      expect(results[1].message).toContain("Saved as draft instead of scheduling");
+      expect(results[1].message).toContain("500-character limit");
+    });
+
+    it("saves only platforms with invalid settings as drafts and reports draft save failures", async () => {
+      const scheduledPlans = buildScheduledPlatformPostPlans({
+        sharedPost: { workspace_id: "workspace-1", brand_id: "brand-1", caption: input.caption, hashtags: input.hashtags },
+        groupId: "group-1",
+        platforms: input.platforms,
+        settings: { ...settings, pinterest: { ...settings.pinterest, scheduledFor: { date: "invalid", time: "10:00" } } },
+        pinTitle: "",
+        timeZone: input.timeZone,
+        hasMedia: true,
+        mediaType: "image",
+        now: input.now,
+      });
+      mocks.createPost.mockReset().mockResolvedValueOnce({ id: "instagram-post" }).mockRejectedValueOnce(new Error("database unavailable"));
+
+      const results = await createScheduledPlatformPosts(scheduledPlans, "asset-1");
+
+      expect(mocks.schedulePost).toHaveBeenCalledOnce();
+      expect(results[1]).toMatchObject({ platform: "pinterest", success: false, postId: null });
+      expect(results[1].message).toContain("database unavailable");
+      expect(results[1].message).toContain("valid date and time");
+      expect(results[1].message).not.toContain("Saved as draft");
     });
 
     it("does not offer an unsupported immediate TikTok publish", () => {
